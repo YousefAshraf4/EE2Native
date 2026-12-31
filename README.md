@@ -18,7 +18,7 @@ python ee2native.py autofix my-game
 
 **[Read the guide](docs/GUIDE.md)** for the programs to install first, and for how to fix, read, change and pack a port.
 
-> **In active development.** The tool runs from the command line today; a window for it is being made. It has been tested on Linux with homebrew programs, not yet with commercial games.
+> **In active development.** The tool runs from the command line today; a window for it is being made. It works on Windows and Linux, and it has been tested with homebrew programs, not yet with commercial games.
 
 ## Licence
 

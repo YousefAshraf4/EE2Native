@@ -252,7 +252,7 @@ F11 switches to full screen. F1 opens the engine's debugger. Close the window to
 
 EE2Native is in active development, and it is honest to say what has been tried:
 
-- Every step in this guide was run on Linux with free homebrew programs. Windows and macOS have their own code in the tool but have not been tried yet.
+- The steps in this guide work on Windows and on Linux: after every change, GitHub installs EE2Native on a clean computer of each kind, makes a port of the demo program, runs it, looks at its picture, changes it and packs it. macOS has its own code in the tool but has not been tried yet.
 - No commercial game has been tested yet. Expect missing library functions, and games that stop before the first picture.
 - Games that load more program code from the disc while they run (overlays) do not work yet.
 - Some functions do not decompile to clean C. Their assembly and C++ translation are always there.
