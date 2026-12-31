@@ -606,8 +606,11 @@ void register_ps2_memory_tests()
             appendU32(packet, makeVifCmd(0x4Au, 2u, 0x01FFu));
             packet.resize(packet.size() + 8u, 0x55u);
             mem.processVIF0Data(packet.data(), static_cast<uint32_t>(packet.size()));
-            t.Equals(static_cast<uint32_t>(code[PS2_VU0_CODE_SIZE - 1u]), 0xCDu,
-                     "truncated MPG payload should not partially modify VU0 micro memory");
+            t.Equals(static_cast<uint32_t>(code[PS2_VU0_CODE_SIZE - 1u]), 0x55u, "the first instruction should be written");
+            t.Equals(static_cast<uint32_t>(code[0]), 0xCDu, "the second instruction has not come yet");
+            packet.assign(8u, 0x66u);
+            mem.processVIF0Data(packet.data(), static_cast<uint32_t>(packet.size()));
+            t.Equals(static_cast<uint32_t>(code[0]), 0x66u, "an MPG should go on with the next transfer");
         });
 
         tc.Run("VIF1 MPG masks and wraps micro memory addresses", [](TestCase &t)
@@ -650,8 +653,11 @@ void register_ps2_memory_tests()
             appendU32(packet, makeVifCmd(0x4Au, 2u, 0x07FFu));
             packet.resize(packet.size() + 8u, 0x55u);
             mem.processVIF1Data(packet.data(), static_cast<uint32_t>(packet.size()));
-            t.Equals(static_cast<uint32_t>(code[PS2_VU1_CODE_SIZE - 1u]), 0xCDu,
-                     "truncated MPG payload should not partially modify VU1 micro memory");
+            t.Equals(static_cast<uint32_t>(code[PS2_VU1_CODE_SIZE - 1u]), 0x55u, "the first instruction should be written");
+            t.Equals(static_cast<uint32_t>(code[0]), 0xCDu, "the second instruction has not come yet");
+            packet.assign(8u, 0x66u);
+            mem.processVIF1Data(packet.data(), static_cast<uint32_t>(packet.size()));
+            t.Equals(static_cast<uint32_t>(code[0]), 0x66u, "an MPG should go on with the next transfer");
         });
 
         tc.Run("VIF UNPACK num zero uploads 256 vectors", [](TestCase &t)

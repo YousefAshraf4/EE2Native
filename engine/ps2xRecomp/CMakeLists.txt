@@ -120,6 +120,10 @@ PRIVATE
     ps2_recomp_lib
 )
 
+# Writes the interpreter's instructions from the translation; only needed after changing the translation.
+add_executable(ps2_interpreter_gen EXCLUDE_FROM_ALL src/tools/interpreter_gen.cpp)
+target_link_libraries(ps2_interpreter_gen PRIVATE ps2_recomp_lib)
+
 install(TARGETS ps2_recomp ps2_recomp_lib
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib

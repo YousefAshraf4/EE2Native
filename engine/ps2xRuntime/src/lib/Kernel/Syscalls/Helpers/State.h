@@ -20,23 +20,24 @@
 // Common kernel-like error codes used by thread/event/alarm syscalls.
 constexpr int KE_OK = 0;
 constexpr int KE_ERROR = -1;
-constexpr int KE_ILLEGAL_PRIORITY = -403;
-constexpr int KE_ILLEGAL_MODE = -405;
-constexpr int KE_ILLEGAL_THID = -406;
-constexpr int KE_UNKNOWN_THID = -407;
-constexpr int KE_UNKNOWN_SEMID = -408;
-constexpr int KE_UNKNOWN_EVFID = -409;
-constexpr int KE_DORMANT = -413;
-constexpr int KE_NOT_DORMANT = -414;
-constexpr int KE_NOT_SUSPEND = -415;
-constexpr int KE_NOT_WAIT = -416;
-constexpr int KE_RELEASE_WAIT = -418;
-constexpr int KE_SEMA_ZERO = -419;
-constexpr int KE_SEMA_OVF = -420;
-constexpr int KE_EVF_COND = -421;
-constexpr int KE_EVF_MULTI = -422;
-constexpr int KE_EVF_ILPAT = -423;
-constexpr int KE_WAIT_DELETE = -425;
+// The EE's kernel has one answer for every failure (ps2autotests kernel/ee/thread). The names say what went wrong.
+constexpr int KE_ILLEGAL_PRIORITY = -1;
+constexpr int KE_ILLEGAL_MODE = -1;
+constexpr int KE_ILLEGAL_THID = -1;
+constexpr int KE_UNKNOWN_THID = -1;
+constexpr int KE_UNKNOWN_SEMID = -1;
+constexpr int KE_UNKNOWN_EVFID = -1;
+constexpr int KE_DORMANT = -1;
+constexpr int KE_NOT_DORMANT = -1;
+constexpr int KE_NOT_SUSPEND = -1;
+constexpr int KE_NOT_WAIT = -1;
+constexpr int KE_RELEASE_WAIT = -1;
+constexpr int KE_SEMA_ZERO = -1;
+constexpr int KE_SEMA_OVF = -1;
+constexpr int KE_EVF_COND = -1;
+constexpr int KE_EVF_MULTI = -1;
+constexpr int KE_EVF_ILPAT = -1;
+constexpr int KE_WAIT_DELETE = -1;
 
 // SIF RPC Structures
 struct t_SifRpcHeader
@@ -243,20 +244,22 @@ inline std::filesystem::path g_cdrom_cwd;
 inline std::string g_ps2_cwd_device = "host0";
 
 static constexpr uint32_t kRpcPacketSize = 64;
-static constexpr uint32_t kRpcPacketPoolBase = 0x01F00000;
+// The runtime keeps its own blocks in the memory below 0x100000 that belongs to the console's kernel, so a game has all of
+// its 31 MB. The stacks of interrupt handlers and callbacks are there too, from 0x80000 to 0xD0000 (ps2_runtime.cpp).
+static constexpr uint32_t kRpcPacketPoolBase = 0x000D0000;
 static constexpr uint32_t kRpcPacketPoolBytes = 0x00010000;
 static constexpr uint32_t kRpcPacketPoolCount = kRpcPacketPoolBytes / kRpcPacketSize;
-static constexpr uint32_t kRpcServerPoolBase = 0x01F10000;
+static constexpr uint32_t kRpcServerPoolBase = 0x000E0000;
 static constexpr uint32_t kRpcServerPoolBytes = 0x00010000;
 static constexpr uint32_t kRpcServerStride = 0x80;
 static constexpr uint32_t kRpcServerPoolCount = kRpcServerPoolBytes / kRpcServerStride;
 
-static constexpr uint32_t kTlsPoolBase = 0x01F20000;
-static constexpr uint32_t kTlsPoolBytes = 0x00010000;
+static constexpr uint32_t kTlsPoolBase = 0x000F0000;
+static constexpr uint32_t kTlsPoolBytes = 0x0000F000;
 static constexpr uint32_t kTlsBlockSize = 0x100;
 static constexpr uint32_t kTlsPoolCount = kTlsPoolBytes / kTlsBlockSize;
 
-static constexpr uint32_t kBootModePoolBase = 0x01F30000;
+static constexpr uint32_t kBootModePoolBase = 0x000FF000;
 static constexpr uint32_t kBootModePoolBytes = 0x00001000;
 
 static constexpr uint32_t kSifRpcModeNowait = 0x01;

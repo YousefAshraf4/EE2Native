@@ -27,10 +27,13 @@ namespace
         return b;
     }
 
+    // Through volatile, so that the compiler leaves the arithmetic to the running program and its rounding mode.
     float floatOf(uint32_t b)
     {
+        const volatile uint32_t hidden = b;
+        const uint32_t bits = hidden;
         float f;
-        std::memcpy(&f, &b, sizeof(f));
+        std::memcpy(&f, &bits, sizeof(f));
         return f;
     }
 
@@ -60,10 +63,8 @@ namespace
         uint32_t ft;
         uint32_t result;
         // 0: must match exactly.
-        // 1: the hardware does not round to nearest (ADD.S and MUL.S drop the low bits, the divide unit has its
-        //    own rule); rounding is not emulated, so the row differs in the last mantissa bit.
-        // 2: an ADD.S/SUB.S/MUL.S operand has exponent 0 and a non-zero mantissa. The hardware reads it as
-        //    zero; the fast path does not look for it. Not checked.
+        // 1: the PS2 multiplier leaves out part of the lowest bits, so that even 1.0 * x can come out one step
+        //    lower. That is not emulated, so the row differs in the last mantissa bit.
         int known;
     };
 
@@ -103,10 +104,9 @@ void register_ps2_float_semantics_tests()
     {
         tc.Run("FPU results match the PS2 hardware results from ps2autotests", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             for (const HardwareVector &v : kHardwareVectors)
             {
-                if (v.known == 2)
-                    continue;
                 const uint32_t got = runHardwareOp(v);
                 if (v.known == 1)
                 {
@@ -122,6 +122,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("exponent 255 is an ordinary exponent, not Inf or NaN", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             const float twoPow128 = floatOf(kTwoPow128);
             t.Equals(bitsOf(FPU_ADD_S(twoPow128, 0.0f)), kTwoPow128, "2^128 + 0 should stay 2^128");
             t.Equals(bitsOf(FPU_MUL_S(twoPow128, 0.5f)), 0x7F000000u, "2^128 * 0.5 should be 2^127");
@@ -134,6 +135,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("FPU results saturate at 0x7FFFFFFF and flush below 2^-126", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             const float maxf = floatOf(kPlusMax);
             const float minf = floatOf(kMinusMax);
             t.Equals(bitsOf(FPU_ADD_S(maxf, maxf)), kPlusMax, "max + max should saturate to +max");
@@ -144,13 +146,14 @@ void register_ps2_float_semantics_tests()
             t.Equals(bitsOf(FPU_DIV_S(maxf, 0.5f)), kPlusMax, "max / 0.5 should saturate to +max");
             t.Equals(bitsOf(FPU_MUL_S(floatOf(0x00800000u), 0.5f)), 0x00000000u, "2^-126 * 0.5 should flush to +0");
             t.Equals(bitsOf(FPU_MUL_S(floatOf(0x80800000u), 0.5f)), 0x80000000u, "-2^-126 * 0.5 should flush to -0");
-            t.Equals(bitsOf(FPU_MUL_S(floatOf(0x00000001u), 1.0f)), 0x00000000u, "a result with exponent 0 should flush to +0");
+            t.Equals(bitsOf(FPU_MUL_S(floatOf(0x00000001u), floatOf(0x3F800000u))), 0x00000000u, "a result with exponent 0 should flush to +0");
             t.Equals(bitsOf(FPU_ADD_S(1.0f, 2.0f)), bitsOf(3.0f), "ordinary addition should be unchanged");
             t.Equals(bitsOf(FPU_MUL_S(1.5f, 4.0f)), bitsOf(6.0f), "ordinary multiplication should be unchanged");
         });
 
         tc.Run("FPU DIV.S by zero gives +-max with the sign of fs xor ft", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             t.Equals(bitsOf(FPU_DIV_S(1.0f, 0.0f)), kPlusMax, "1/+0 should be +max");
             t.Equals(bitsOf(FPU_DIV_S(-1.0f, 0.0f)), kMinusMax, "-1/+0 should be -max");
             t.Equals(bitsOf(FPU_DIV_S(1.0f, -0.0f)), kMinusMax, "1/-0 should be -max");
@@ -162,6 +165,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("FPU RSQRT.S computes fs / sqrt(|ft|) and takes the sign of fs alone on a zero ft", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             t.Equals(bitsOf(FPU_RSQRT_S(4.0f, 16.0f)), bitsOf(1.0f), "4 / sqrt(16) should be 1");
             t.Equals(bitsOf(FPU_RSQRT_S(1.0f, 4.0f)), bitsOf(0.5f), "1 / sqrt(4) should be 0.5");
             t.Equals(bitsOf(FPU_RSQRT_S(1.0f, -4.0f)), bitsOf(0.5f), "the sign of the radicand should be ignored");
@@ -173,6 +177,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("FPU SQRT.S takes the square root of the magnitude", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             t.Equals(bitsOf(FPU_SQRT_S(16.0f)), bitsOf(4.0f), "sqrt(16) should be 4");
             t.Equals(bitsOf(FPU_SQRT_S(-16.0f)), bitsOf(4.0f), "sqrt(-16) should be 4");
             t.Equals(bitsOf(FPU_SQRT_S(-0.0f)), bitsOf(0.0f), "sqrt(-0) should be +0");
@@ -180,6 +185,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("VU vector ADD/SUB/MUL follow the same rules in every lane", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             // _mm_set_ps lists lanes 3..0
             const __m128 a = _mm_set_ps(1.0f, floatOf(kTwoPow128), floatOf(kMinusMax), floatOf(kPlusMax));
             const __m128 b = _mm_set_ps(2.0f, 1.0f, floatOf(kMinusMax), floatOf(kPlusMax));
@@ -212,6 +218,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("DIV.S and RSQRT.S translate to the PS2 semantics helpers", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             CodeGenerator gen({}, {});
 
             // fd = f2, fs = f3, ft = f4 (all distinct so a wrong operand shows up)
@@ -227,6 +234,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("FCR reads and writes match the hardware results from ps2autotests", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             // Expected values from ps2autotests tests/cpu/ee_fpu/fcr.expected.
             t.Equals(ps2_fcr_read(0u, 0u), 0x00002E30u, "FCR0 should read the FPU revision");
             t.Equals(ps2_fcr_read(15u, 0u), 0x00002E30u, "FCR15 should read the FPU revision");
@@ -257,6 +265,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("DIV.S, SQRT.S and RSQRT.S set the FCR31 flags the hardware sets", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             // sqrt(-1), 0/0 and 1/0 from ps2autotests tests/cpu/ee_fpu/fcr.expected.
             uint32_t fcr31 = 0u;
             ps2_fsqrt_flags(fcr31, -1.0f);
@@ -294,6 +303,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("DIV.S, SQRT.S and RSQRT.S update FCR31 before writing fd", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             CodeGenerator gen({}, {});
 
             // fd = fs, so the flags must be computed from the operands before fd is overwritten.
@@ -317,6 +327,7 @@ void register_ps2_float_semantics_tests()
 
         tc.Run("FPU CVT.S.W rounds toward zero like the hardware", [](TestCase &t)
         {
+            const Ps2FloatMode game(Ps2FloatMode::Game);
             // Inputs and results from ps2autotests tests/cpu/ee_fpu/convert.expected (cvt.s.w).
             const struct
             {

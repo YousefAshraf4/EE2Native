@@ -1438,6 +1438,7 @@ namespace
         {
             ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, completedCause);
         }
+        runtime->drainCompletedDmacHandlers(rdram);
 
         return 0;
     }

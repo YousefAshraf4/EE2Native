@@ -70,7 +70,7 @@ namespace ps2_stubs
             return;
         }
 
-        if (runtime->hasFunction(SETD4_CHCR_ENTRY))
+        if (runtime->hasRecompiledFunction(SETD4_CHCR_ENTRY))
         {
             EeScheduler &scheduler = runtime->eeScheduler();
             scheduler.bindMainContextForSyscall(*ctx, rdram);

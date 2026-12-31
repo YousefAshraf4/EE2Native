@@ -65,6 +65,7 @@ namespace ps2recomp
                 (m_branchInst.opcode == OPCODE_REGIMM &&
                  (m_branchInst.rt == REGIMM_BLTZL || m_branchInst.rt == REGIMM_BGEZL ||
                   m_branchInst.rt == REGIMM_BLTZALL || m_branchInst.rt == REGIMM_BGEZALL)) ||
+                (m_branchInst.opcode == OPCODE_COP0 && m_branchInst.rs == COP0_BC && (m_branchInst.rt & 2u) != 0u) ||
                 (m_branchInst.opcode == OPCODE_COP1 && m_branchInst.rs == COP1_BC &&
                  (m_branchInst.rt == COP1_BC_BCFL || m_branchInst.rt == COP1_BC_BCTL)) ||
                 (m_branchInst.opcode == OPCODE_COP2 && m_branchInst.rs == COP2_BC &&
@@ -220,7 +221,8 @@ namespace ps2recomp
             return false;
         }
 
-        m_ss << indent << functionName << "(rdram, ctx, runtime); return;\n";
+        // Through the table, where a replacement may be, or nothing when the game has replaced that code.
+        m_ss << indent << fmt::format("runtime->lookupFunction(0x{:X}u)(rdram, ctx, runtime); return; // {}\n", target, functionName);
         return true;
     }
 
@@ -304,7 +306,7 @@ namespace ps2recomp
         {
             m_ss << indent << "    ctx->pc = getRegU32(ctx, 31);\n";
         }
-        m_ss << indent << "    " << (isSyscall ? "ps2_syscalls::" : "ps2_stubs::")
+        m_ss << indent << "    " << (isSyscall ? "ps2_syscalls::" : "Ps2FloatMode hostFloat(Ps2FloatMode::Host); ps2_stubs::")
              << handlerName << "(rdram, ctx, runtime);\n";
         m_ss << indent << "}\n";
 
@@ -436,14 +438,18 @@ namespace ps2recomp
                            : "(ctx->fcr31 & 0x800000)";
             }
             break;
-        case OPCODE_COP2:
+        case OPCODE_COP2: // whether VU1 is running
             if (m_branchInst.rs == COP2_BC)
             {
                 const uint8_t bcCond = static_cast<uint8_t>(m_branchInst.rt);
                 return (bcCond == COP2_BC_BCF || bcCond == COP2_BC_BCFL)
-                           ? "!(ctx->vu0_status & 0x1)"
-                           : "(ctx->vu0_status & 0x1)";
+                           ? "!ps2_cop2_condition(ctx)"
+                           : "ps2_cop2_condition(ctx)";
             }
+            break;
+        case OPCODE_COP0: // whether the DMA channels chosen in D_PCR have finished
+            if (m_branchInst.rs == COP0_BC)
+                return (m_branchInst.rt & 1u) == 0u ? "!runtime->cop0Condition()" : "runtime->cop0Condition()";
             break;
         default:
             break;
@@ -464,36 +470,20 @@ namespace ps2recomp
         const uint32_t target = conditionalBranchTarget();
         const bool likely = isLikelyBranch();
         const std::string branchTakenVar = fmt::format("branch_taken_0x{:x}", m_branchInst.address);
-        std::string unconditionalLinkCode;
-        std::string conditionalLinkCode;
-
-        if (m_branchInst.opcode == OPCODE_REGIMM)
-        {
-            if (m_branchInst.rt == REGIMM_BLTZAL || m_branchInst.rt == REGIMM_BGEZAL)
-            {
-                unconditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, 0x{:X}u);", fallthroughPc());
-            }
-            else if (m_branchInst.rt == REGIMM_BLTZALL || m_branchInst.rt == REGIMM_BGEZALL)
-            {
-                conditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, 0x{:X}u);", fallthroughPc());
-            }
-        }
-
         m_ss << "    {\n";
         m_ss << "        const bool " << branchTakenVar << " = (" << conditionalBranchExpression() << ");\n";
 
-        if (!unconditionalLinkCode.empty())
+        // The link register is written whether or not the branch is taken, by the likely forms too.
+        if (m_branchInst.opcode == OPCODE_REGIMM &&
+            (m_branchInst.rt == REGIMM_BLTZAL || m_branchInst.rt == REGIMM_BGEZAL ||
+             m_branchInst.rt == REGIMM_BLTZALL || m_branchInst.rt == REGIMM_BGEZALL))
         {
-            m_ss << "        " << unconditionalLinkCode << "\n";
+            m_ss << fmt::format("        SET_GPR_U32(ctx, 31, 0x{:X}u);\n", fallthroughPc());
         }
 
         if (likely)
         {
             m_ss << "        if (" << branchTakenVar << ") {\n";
-            if (!conditionalLinkCode.empty())
-            {
-                m_ss << "            " << conditionalLinkCode << "\n";
-            }
             emitDelaySlot("            ");
 
             if (isInternalTarget(target))
@@ -509,11 +499,6 @@ namespace ps2recomp
         }
         else
         {
-            if (!conditionalLinkCode.empty())
-            {
-                m_ss << "        if (" << branchTakenVar << ") { " << conditionalLinkCode << " }\n";
-            }
-
             emitDelaySlot("        ");
 
             m_ss << "        if (" << branchTakenVar << ") {\n";

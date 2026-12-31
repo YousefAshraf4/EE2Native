@@ -338,7 +338,25 @@ public:
     // TODO remove this later need to update all tests
     bool registerFunction(uint32_t address, RecompiledFunction func);
     RecompiledFunction lookupFunction(uint32_t address);
+    // Whether the address can run at all: as translated code, or by interpreting what is in memory there.
     bool hasFunction(uint32_t address) const;
+    bool hasRecompiledFunction(uint32_t address) const;
+    bool canInterpret(uint32_t address) const;
+    static void interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+    // Games load code over other code. This compares the translated part of memory with what was translated, and
+    // interprets the functions that changed until the old code is back.
+    void refreshCode();
+    void rememberCode();
+    // Functions put in by hand may leave the program counter alone; they return like any other.
+    bool isReplaced(uint32_t address) const { return !m_replacedFunctions.empty() && m_replacedFunctions.contains(address); }
+    bool cop0Condition();
+    // COP0 Count: the cycles of the processor, plus what the game set.
+    uint32_t readCop0Count();
+    void writeCop0Count(uint32_t value);
+    // The performance registers. `selector` is the end of the instruction: bit 0 chooses a counter (1) or
+    // the control register (0), the five bits above it are the number of the register.
+    uint32_t readPerformance(uint32_t selector);
+    void writePerformance(uint32_t selector, uint32_t value);
     bool dispatchGuestBranch(uint8_t *rdram,
                              R5900Context *ctx,
                              uint32_t targetPc,
@@ -366,6 +384,7 @@ public:
     void vu0StartMicroProgram(uint8_t *rdram, R5900Context *ctx, uint32_t address);
     void vu1StartMicroProgram(uint32_t address);
     void runVu1(uint32_t startPC, uint32_t top, uint32_t itop, bool resume);
+    void runVu0FromVif(uint32_t startPC, uint32_t itop, bool resume);
 
 public:
     void handleSyscall(uint8_t *rdram, R5900Context *ctx);
@@ -388,7 +407,6 @@ public:
     uint32_t guestHeapLimit() const;
     uint32_t reserveAsyncCallbackStack(uint32_t size, uint32_t alignment = 16u);
     // Keeps async callback stacks out of [base, end), e.g. a main-thread stack placed at the top of RAM.
-    void excludeAsyncCallbackStackRange(uint32_t base, uint32_t end);
 
     void drainCompletedDmacHandlers(uint8_t *rdram);
 
@@ -518,11 +536,15 @@ private:
     uint32_t m_guestHeapLimit = PS2_RAM_SIZE;
     uint32_t m_guestHeapSuggestedBase = 0x00100000u;
     bool m_guestHeapConfigured = false;
-    uint32_t m_asyncCallbackStackFloor = 0x01F00000u;
-    uint32_t m_asyncCallbackStackTop = PS2_RAM_SIZE;
+    uint32_t m_asyncCallbackStackTop = 0u;
 
     std::atomic<uint32_t> m_missingFunctionPolicy{static_cast<uint32_t>(MissingFunctionPolicy::ContinueToTarget)};
     std::atomic<uint32_t> m_missingFunctionReports{0};
+    std::vector<uint8_t> m_translatedCode;
+    std::vector<std::pair<uint32_t, RecompiledFunction>> m_staleFunctions;
+    std::unordered_set<uint32_t> m_replacedFunctions;
+    std::unordered_set<uint32_t> m_interpretedEntries;
+    bool m_reportedChangedCode = false;
     std::atomic<bool> m_stopRequested{false};
     DebugUiCallback m_debugUiInitCallback = nullptr;
     DebugUiCallback m_debugUiDrawCallback = nullptr;
@@ -547,6 +569,11 @@ private:
 
     std::vector<LoadedModule> m_loadedModules;
     uint8_t *m_boundRdram = nullptr;
+    uint32_t m_cop0CountOffset = 0u;
+    uint32_t m_performanceControl = 0u;
+    uint32_t m_performanceCounters[2] = {};
+    uint64_t m_performanceSince = 0u; // up to this cycle the counters are up to date
+    void updatePerformanceCounters();
     uint8_t *m_boundGSVram = nullptr;
 };
 

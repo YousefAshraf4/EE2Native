@@ -2,6 +2,7 @@
 #include "ps2recomp/code_generator.h"
 #include "ps2recomp/r5900_decoder.h"
 #include "ps2recomp/instructions.h"
+#include "ps2recomp/interpreter_generator.h"
 #include "ps2recomp/ps2_recompiler.h"
 #include "ps2recomp/types.h"
 #include <cstring>
@@ -907,8 +908,16 @@ void register_code_generator_tests()
         std::string generated = gen.generateFunction(func, instructions, false);
         printGeneratedCode("jumps to known symbols call by name", generated);
 
-        t.IsTrue(generated.find("target_func(rdram, ctx, runtime); return;") != std::string::npos,
-                 "jump to known function should emit direct call");
+        t.IsTrue(generated.find("(rdram, ctx, runtime); return; // target_func") != std::string::npos,
+                 "jump to known function should call it through the function table");
+    });
+
+    tc.Run("the interpreter's instructions are up to date with the translation", [](TestCase &t) {
+        std::ifstream file(PS2X_INTERPRETER_OPS, std::ios::binary);
+        std::string stored((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::erase(stored, '\r'); // Git may change the line ends on Windows
+        t.IsTrue(stored == generateInterpreterOps(),
+                 "build ps2_interpreter_gen and run it on ps2xRuntime/src/lib/ps2_interpreter_ops.inc");
     });
 
     tc.Run("jump to unknown target sets pc", [](TestCase &t) {
@@ -994,7 +1003,7 @@ void register_code_generator_tests()
 
             t.IsTrue(generated.find("void ps2___is_pointer(") != std::string::npos,
                      "definition should use sanitized name");
-            t.IsTrue(generated.find("ps2___is_pointer(rdram, ctx, runtime); return;") != std::string::npos,
+            t.IsTrue(generated.find("(rdram, ctx, runtime); return; // ps2___is_pointer") != std::string::npos,
                 "call should use sanitized name but got: " + generated);
         });
 
@@ -1259,7 +1268,7 @@ void register_code_generator_tests()
             qfsrv.rt = 5;
 
             std::string out = gen.translateInstruction(qfsrv);
-            t.IsTrue(out.find("PS2_QFSRV(GPR_VEC(ctx, 4), GPR_VEC(ctx, 5), ctx->sa & 0x7F)") != std::string::npos,
+            t.IsTrue(out.find("PS2_QFSRV(GPR_VEC(ctx, 4), GPR_VEC(ctx, 5), ctx->sa)") != std::string::npos,
                      "QFSRV should map to PS2_QFSRV with rs/rt ordering");
         });
 

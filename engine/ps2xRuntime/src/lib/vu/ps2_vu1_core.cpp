@@ -635,8 +635,6 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
 
 void VU1Interpreter::queueP(float value, uint32_t latency)
 {
-    uint32_t ignoredFlags = 0u;
-    value = normalizeResult(value, ignoredFlags);
     for (ScalarPipelineEntry &entry : m_efu)
     {
         if (!entry.valid)

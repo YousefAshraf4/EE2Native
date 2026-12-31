@@ -147,6 +147,10 @@ namespace
         0x10001000u,
         0x10001800u,
     };
+    constexpr uint32_t kDmacSqwc = 0x1000E030u;
+    constexpr uint32_t kIntcStat = 0x1000F000u;
+    constexpr uint32_t kIntcMask = 0x1000F010u;
+
     constexpr uint32_t kEeTimerCountOffset = 0x00u;
     constexpr uint32_t kEeTimerModeOffset = 0x10u;
     constexpr uint32_t kEeTimerCompareOffset = 0x20u;
@@ -337,12 +341,13 @@ bool PS2Memory::initialize(size_t ramSize)
     {
         std::lock_guard<std::mutex> lock(m_completedDmacMutex);
         m_completedDmacCauses.clear();
+        m_raisedIntcCauses.clear();
     }
     m_codeRegions.clear();
     m_path3Masked = false;
     m_path3MaskedFifo.clear();
-    m_vif1PendingPath2ImageQwc = 0u;
-    m_vif1PendingPath2DirectHl = false;
+    m_vifWork = {};
+    m_gifStreams = {};
     resetEeTimers();
 
     try
@@ -1248,78 +1253,35 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         return true;
     }
 
-    m_ioRegisters[address] = value;
-
-    if (address >= 0x10003C00u && address < 0x10003E00u)
+    if (address == kIntcStat) // writing 1 to a bit clears it
     {
-        m_vifWriteCount.fetch_add(1, std::memory_order_relaxed);
-
-        switch (address)
-        {
-        case 0x10003C10u:     // VIF1_FBRST
-            if (value & 0x1u) // RST
-            {
-                const bool wasPath3Masked = m_path3Masked;
-                std::memset(&vif1_regs, 0, sizeof(vif1_regs));
-                m_vif1PendingPath2ImageQwc = 0u;
-                m_vif1PendingPath2DirectHl = false;
-                m_path3Masked = false;
-                if (wasPath3Masked)
-                    flushMaskedPath3Packets();
-            }
-            if (value & 0x8u) // STC
-            {
-                vif1_regs.stat &= ~((1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13));
-            }
-            break;
-        case 0x10003C30u:
-            vif1_regs.mark = value & 0xFFFFu;
-            vif1_regs.stat &= ~(1u << 6); // clear MRK flag on CPU write
-            break;
-        case 0x10003C40u:
-            vif1_regs.cycle = value & 0xFFFFu;
-            break;
-        case 0x10003C50u:
-            vif1_regs.mode = value & 0x3u;
-            break;
-        case 0x10003C60u:
-            vif1_regs.num = value & 0xFFu;
-            break;
-        case 0x10003C70u:
-            vif1_regs.mask = value;
-            break;
-        case 0x10003C80u:
-            vif1_regs.code = value;
-            break;
-        case 0x10003C90u:
-            vif1_regs.itops = value & 0x3FFu;
-            break;
-        case 0x10003CA0u:
-            vif1_regs.base = value & 0x3FFu;
-            break;
-        case 0x10003CB0u:
-            vif1_regs.ofst = value & 0x3FFu;
-            break;
-        case 0x10003CC0u:
-            vif1_regs.tops = value & 0x3FFu;
-            break;
-        case 0x10003CD0u:
-            vif1_regs.itop = value & 0x3FFu;
-            break;
-        case 0x10003CE0u:
-            vif1_regs.top = value & 0x3FFu;
-            break;
-        default:
-            break;
-        }
-
+        m_ioRegisters[address] &= ~value;
+        return true;
+    }
+    if (address == kIntcMask) // writing 1 to a bit turns it around
+    {
+        m_ioRegisters[address] ^= value & 0x7FFFu;
         return true;
     }
 
-    if (address >= 0x10003800u && address < 0x10003A00u)
+    // The scratchpad channels only take what they can use of an address.
+    if (address == 0x1000D010u || address == 0x1000D410u) // MADR: always main memory
+        value &= 0x7FFFFFF0u;
+    else if (address == 0x1000D080u || address == 0x1000D480u) // SADR
+        value &= 0x3FF0u;
+
+    m_ioRegisters[address] = value;
+
+    if (address >= 0x10003800u && address < 0x10004000u)
     {
         m_vifWriteCount.fetch_add(1, std::memory_order_relaxed);
+        writeVifRegister(address >= 0x10003C00u ? 1u : 0u, address & 0x3FFu, value);
         return true;
+    }
+
+    if (address == 0x10003000u && (value & 0x1u) != 0u) // GIF_CTRL.RST
+    {
+        m_gifStreams = {};
     }
 
     if (address >= 0x10008000 && address < 0x1000F000)
@@ -1368,6 +1330,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                 if (mode == 0 && qwc > 0)
                 {
                     enqueueTransfer(madr, qwc);
+                    m_ioRegisters[channelBase + 0x10] += (qwc & 0xFFFFu) * 16u;
                 }
                 else if (mode == 1)
                 {
@@ -1644,56 +1607,68 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
     const uint32_t mode = (chcr >> 2u) & 0x3u;
     if (mode == 1u && channelBase == kSprToChannel)
         return processToScratchpadChain(chcr);
-    if (mode != 0u)
-        return false;
+    if (mode == 1u)
+        return processFromScratchpadChain(chcr);
 
     const uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
-    const uint32_t byteCount = qwc * 16u;
-    const uint32_t originalMadr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
-    const uint32_t originalSadr = m_ioRegisters[channelBase + 0x80u] & 0x3FF0u;
-
-    uint32_t mainOffset = 0u;
-    try
-    {
-        mainOffset = translateAddress(originalMadr);
-    }
-    catch (const std::exception &)
-    {
-        return false;
-    }
-
-    if (mainOffset > PS2_RAM_SIZE || byteCount > PS2_RAM_SIZE - mainOffset)
-        return false;
-
     const bool fromScratchpad = channelBase == kSprFromChannel;
-    uint32_t scratchOffset = originalSadr;
-    uint32_t bytesLeft = byteCount;
-    uint32_t copied = 0u;
-    while (bytesLeft != 0u)
-    {
-        const uint32_t scratchChunk = PS2_SCRATCHPAD_SIZE - scratchOffset;
-        const uint32_t chunk = std::min(bytesLeft, scratchChunk);
-        if (fromScratchpad)
-        {
-            std::memcpy(m_rdram + mainOffset + copied, m_scratchpad + scratchOffset, chunk);
-            markModified(mainOffset + copied, chunk);
-        }
-        else
-        {
-            std::memcpy(m_scratchpad + scratchOffset, m_rdram + mainOffset + copied, chunk);
-        }
+    uint32_t madr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
+    uint32_t sadr = m_ioRegisters[channelBase + 0x80u] & 0x3FF0u;
 
-        copied += chunk;
-        bytesLeft -= chunk;
-        scratchOffset = (scratchOffset + chunk) & (PS2_SCRATCHPAD_SIZE - 1u);
+    // Interleave mode moves D_SQWC.TQWC quadwords, skips D_SQWC.SQWC in main memory, and so on.
+    // The skip also follows the last block.
+    uint32_t blockQwc = qwc;
+    uint32_t skipQwc = 0u;
+    if (mode == 2u)
+    {
+        const uint32_t sqwc = m_ioRegisters[kDmacSqwc];
+        if (((sqwc >> 16u) & 0xFFu) != 0u)
+        {
+            blockQwc = (sqwc >> 16u) & 0xFFu;
+            skipQwc = sqwc & 0xFFu;
+        }
     }
 
-    m_ioRegisters[channelBase + 0x10u] = (originalMadr + byteCount) & 0x7FFFFFF0u;
+    uint32_t mainEnd = 0u;
+    for (uint32_t left = qwc; left != 0u;)
+    {
+        const uint32_t block = std::min(left, blockQwc);
+        uint32_t mainOffset = 0u;
+        try
+        {
+            mainOffset = translateAddress(madr);
+        }
+        catch (const std::exception &)
+        {
+            return false;
+        }
+        const uint32_t bytes = block * 16u;
+        if (mainOffset > PS2_RAM_SIZE || bytes > PS2_RAM_SIZE - mainOffset)
+            return false;
+
+        for (uint32_t copied = 0u; copied < bytes;)
+        {
+            const uint32_t chunk = std::min(bytes - copied, PS2_SCRATCHPAD_SIZE - sadr);
+            if (fromScratchpad)
+                std::memcpy(m_rdram + mainOffset + copied, m_scratchpad + sadr, chunk);
+            else
+                std::memcpy(m_scratchpad + sadr, m_rdram + mainOffset + copied, chunk);
+            copied += chunk;
+            sadr = (sadr + chunk) & (PS2_SCRATCHPAD_SIZE - 1u);
+        }
+        if (fromScratchpad)
+            markModified(mainOffset, bytes);
+        mainEnd = mainOffset + bytes;
+        madr = (madr + bytes + skipQwc * 16u) & 0x7FFFFFF0u;
+        left -= block;
+    }
+
+    m_ioRegisters[channelBase + 0x10u] = madr;
     m_ioRegisters[channelBase + 0x20u] = 0u;
-    m_ioRegisters[channelBase + 0x80u] = (originalSadr + byteCount) & 0x3FF0u;
+    m_ioRegisters[channelBase + 0x80u] = sadr;
     completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);
-    if (fromScratchpad)
-        advanceDmaStallAddress(kStallSourceFromSpr, mainOffset + byteCount);
+    if (fromScratchpad && mainEnd != 0u)
+        advanceDmaStallAddress(kStallSourceFromSpr, mainEnd);
     return true;
 }
 
@@ -1748,6 +1723,7 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
     uint32_t asr[2] = {m_ioRegisters[kSprToChannel + 0x40u], m_ioRegisters[kSprToChannel + 0x50u]};
     uint32_t asp = (chcr >> 4u) & 0x3u;
     const bool tagInterrupts = (chcr & (1u << 7)) != 0u;
+    uint32_t tagUpper = chcr & 0xFFFF0000u;
 
     for (int tags = 0; tags < 65536; ++tags)
     {
@@ -1759,6 +1735,7 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
         const uint32_t tagQwc = static_cast<uint32_t>(tag & 0xFFFFu);
         const uint32_t id = static_cast<uint32_t>((tag >> 28u) & 0x7u);
         const uint32_t addr = static_cast<uint32_t>(tag >> 32u);
+        tagUpper = static_cast<uint32_t>(tag) & 0xFFFF0000u;
         bool end = false;
         switch (id)
         {
@@ -1818,8 +1795,60 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
     m_ioRegisters[kSprToChannel + 0x40u] = asr[0];
     m_ioRegisters[kSprToChannel + 0x50u] = asr[1];
     m_ioRegisters[kSprToChannel + 0x80u] = sadr;
-    m_ioRegisters[kSprToChannel] = (chcr & ~0x30u) | (asp << 4u);
+    // CHCR shows the upper half of the last tag.
+    m_ioRegisters[kSprToChannel] = (chcr & 0xFFCFu) | (asp << 4u) | tagUpper;
     completeDmacChannel(kSprToChannel, 9u);
+    return true;
+}
+
+bool PS2Memory::processFromScratchpadChain(uint32_t chcr)
+{
+    // Destination chain: the tags stand in the scratchpad, each in front of its data, and say where the data goes.
+    static constexpr uint32_t kSprFromChannel = 0x1000D000u;
+    uint32_t madr = m_ioRegisters[kSprFromChannel + 0x10u];
+    uint32_t sadr = m_ioRegisters[kSprFromChannel + 0x80u] & 0x3FF0u;
+    const bool tagInterrupts = (chcr & (1u << 7)) != 0u;
+    uint32_t tagUpper = chcr & 0xFFFF0000u;
+
+    for (int tags = 0; tags < 65536; ++tags)
+    {
+        uint64_t tag = 0u;
+        std::memcpy(&tag, m_scratchpad + sadr, sizeof(tag));
+        sadr = (sadr + 16u) & (PS2_SCRATCHPAD_SIZE - 1u);
+        const uint32_t tagQwc = static_cast<uint32_t>(tag & 0xFFFFu);
+        const uint32_t id = static_cast<uint32_t>((tag >> 28u) & 0x7u);
+        madr = static_cast<uint32_t>(tag >> 32u) & 0x7FFFFFF0u;
+        tagUpper = static_cast<uint32_t>(tag) & 0xFFFF0000u;
+
+        uint32_t offset = 0u;
+        try
+        {
+            offset = translateAddress(madr);
+        }
+        catch (const std::exception &)
+        {
+            break;
+        }
+        if (offset > PS2_RAM_SIZE || tagQwc * 16u > PS2_RAM_SIZE - offset)
+            break;
+        for (uint32_t i = 0u; i < tagQwc; ++i)
+        {
+            std::memcpy(m_rdram + offset + i * 16u, m_scratchpad + sadr, 16u);
+            sadr = (sadr + 16u) & (PS2_SCRATCHPAD_SIZE - 1u);
+        }
+        markModified(offset, tagQwc * 16u);
+        madr += tagQwc * 16u;
+        if (id == 0u && tagQwc != 0u) // cnts: the stall address follows this data
+            advanceDmaStallAddress(kStallSourceFromSpr, offset + tagQwc * 16u);
+        if (id > 1u || (tagInterrupts && ((tag >> 31u) & 1u) != 0u))
+            break;
+    }
+
+    m_ioRegisters[kSprFromChannel + 0x10u] = madr;
+    m_ioRegisters[kSprFromChannel + 0x20u] = 0u;
+    m_ioRegisters[kSprFromChannel + 0x80u] = sadr;
+    m_ioRegisters[kSprFromChannel] = (chcr & 0xFFFFu) | tagUpper;
+    completeDmacChannel(kSprFromChannel, 8u);
     return true;
 }
 
@@ -2285,6 +2314,25 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
     return causes;
 }
 
+void PS2Memory::setIntcStatus(uint32_t cause)
+{
+    m_ioRegisters[kIntcStat] |= 1u << cause;
+}
+
+void PS2Memory::raiseIntc(uint32_t cause)
+{
+    std::lock_guard<std::mutex> lock(m_completedDmacMutex);
+    m_raisedIntcCauses.push_back(cause);
+}
+
+std::vector<uint32_t> PS2Memory::consumeRaisedIntcCauses()
+{
+    std::lock_guard<std::mutex> lock(m_completedDmacMutex);
+    std::vector<uint32_t> causes;
+    causes.swap(m_raisedIntcCauses);
+    return causes;
+}
+
 void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
 {
     if (m_path3Masked || m_path3MaskedFifo.empty())
@@ -2314,6 +2362,18 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
     if (!data || sizeBytes < 16)
         return;
 
+    // The callback is a tap that sees the transfers as they come.
+    if (pathId == GifPathId::Path1 || !m_gifArbiter)
+        emitGifPacket(pathId, data, sizeBytes, false);
+    else
+        joinGifPacket(pathId, data, sizeBytes, path2DirectHl);
+
+    if (m_gifArbiter && drainImmediately)
+        m_gifArbiter->drain();
+}
+
+void PS2Memory::emitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl)
+{
     if (pathId == GifPathId::Path3)
     {
         if (m_path3Masked)
@@ -2328,9 +2388,6 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
         m_gifArbiter->submit(pathId, data, sizeBytes, path2DirectHl);
     else if (m_gifPacketCallback)
         m_gifPacketCallback(data, sizeBytes);
-
-    if (m_gifArbiter && drainImmediately)
-        m_gifArbiter->drain();
 }
 
 void PS2Memory::processGIFPacket(uint32_t srcPhysAddr, uint32_t qwCount)
@@ -2375,7 +2432,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
 
     if (!m_rdram || !m_gsVRAM || m_path3Masked)
         return false;
-    if (m_gifArbiter && !m_gifArbiter->empty())
+    if ((m_gifArbiter && !m_gifArbiter->empty()) || !m_gifStreams[1].idle())
         return false;
     if ((chcr & 0x100u) == 0u || ((chcr >> 2u) & 0x3u) != 1u)
         return false;
@@ -2571,7 +2628,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
 
     if (!m_rdram || !m_gsVRAM || m_path3Masked)
         return false;
-    if (m_gifArbiter && !m_gifArbiter->empty())
+    if ((m_gifArbiter && !m_gifArbiter->empty()) || !m_gifStreams[1].idle())
         return false;
     if ((chcr & 0x100u) == 0u || ((chcr >> 2u) & 0x3u) != 1u)
         return false;
@@ -2700,6 +2757,9 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
     {
         serviceIpuDma();
     }
+
+    if (address >= 0x10003800u && address < 0x10004000u)
+        return readVifRegister(address >= 0x10003C00u ? 1u : 0u, address & 0x3FFu);
 
     if (address == 0x10003020u) // GIF_STAT
     {

@@ -854,7 +854,7 @@ namespace
                 ImGui::TableNextColumn();
                 ImGui::Text("%u", row.wakeupCount);
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", row.suspendCount);
+                ImGui::TextUnformatted(row.suspended ? "yes" : "no");
                 ImGui::TableNextColumn();
                 ImGui::Text("%u", row.invocationDepth);
             }

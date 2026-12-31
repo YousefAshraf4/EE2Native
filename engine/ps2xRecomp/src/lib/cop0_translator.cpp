@@ -44,7 +44,7 @@ namespace ps2recomp
             case COP0_REG_BADVADDR:
                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_badvaddr);", rt);
             case COP0_REG_COUNT:
-                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_count);", rt);
+                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)runtime->readCop0Count());", rt);
             case COP0_REG_ENTRYHI:
                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_entryhi);", rt);
             case COP0_REG_COMPARE:
@@ -64,7 +64,8 @@ namespace ps2recomp
             case COP0_REG_DEBUG:
                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_debug);", rt);
             case COP0_REG_PERF:
-                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_perf);", rt);
+                // MFPS or MFPC; the low bits of the instruction choose the register.
+                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)runtime->readPerformance({}));", rt, inst.immediate & 0xFFFFu);
             case COP0_REG_TAGLO:
                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_taglo);", rt);
             case COP0_REG_TAGHI:
@@ -94,7 +95,7 @@ namespace ps2recomp
             case COP0_REG_BADVADDR:
                 return "// MTC0 to BADVADDR register ignored (read-only)";
             case COP0_REG_COUNT:
-                return fmt::format("ctx->cop0_count = GPR_U32(ctx, {});", rt);
+                return fmt::format("runtime->writeCop0Count(GPR_U32(ctx, {}));", rt);
             case COP0_REG_ENTRYHI:
                 return fmt::format("ctx->cop0_entryhi = GPR_U32(ctx, {}) & 0xC00000FF;", rt);
             case COP0_REG_COMPARE:
@@ -114,7 +115,7 @@ namespace ps2recomp
             case COP0_REG_DEBUG:
                 return fmt::format("ctx->cop0_debug = GPR_U32(ctx, {});", rt);
             case COP0_REG_PERF:
-                return fmt::format("ctx->cop0_perf = GPR_U32(ctx, {});", rt);
+                return fmt::format("runtime->writePerformance({}, GPR_U32(ctx, {}));", inst.immediate & 0xFFFFu, rt);
             case COP0_REG_TAGLO:
                 return fmt::format("ctx->cop0_taglo = GPR_U32(ctx, {});", rt);
             case COP0_REG_TAGHI:

@@ -144,11 +144,13 @@ static inline uint32_t ps2_plzcw32(uint32_t x)
 //   - exponent 255 is an ordinary exponent, so 0x7F800000 is 2^128 and the largest value is 0x7FFFFFFF;
 //   - exponent 0 is zero whatever the mantissa holds;
 //   - a result of 2^129 or more saturates to +-0x7FFFFFFF, one below 2^-126 becomes +-0;
-//   - x/0 gives +-0x7FFFFFFF.
-// A host float cannot hold the exponent-255 values, so anything that touches them is computed in double.
-// That path is rare and kept out of line; the inline part is the host operation and a range check.
-// One case is left to the host: ADD.S/SUB.S/MUL.S and the vector operations do not look for an operand with
-// exponent 0 and a non-zero mantissa, so it takes part with its tiny host value instead of as zero.
+//   - x/0 gives +-0x7FFFFFFF;
+//   - results are cut off instead of rounded, except those of DIV and SQRT;
+//   - the adder keeps one bit below the larger operand's last bit and drops the rest of the smaller operand.
+// The game's thread runs with the host's own "toward zero" and "denormals are zero" modes (Ps2FloatMode), so most
+// of this costs nothing. A host float cannot hold the exponent-255 values: anything that touches them is computed in
+// double, on a path that is rare and kept out of line.
+// Known difference: the PS2's multiplier is one unit too low for some operands (1.0 * 0x3FFFFFFF gives 0x3FFFFFFE).
 // Checked against the hardware results in ps2autotests (tests/cpu/ee_fpu).
 #if defined(_MSC_VER)
 #define PS2_FLOAT_NOINLINE __declspec(noinline)
@@ -156,20 +158,53 @@ static inline uint32_t ps2_plzcw32(uint32_t x)
 #define PS2_FLOAT_NOINLINE __attribute__((noinline))
 #endif
 
+// Sets how the host rounds, for as long as the object lives: as a PS2 for game code, as usual for host code that the
+// game calls (printf, sinf and so on).
+class Ps2FloatMode
+{
+public:
+    enum Mode
+    {
+        Game,
+        Host
+    };
+
+    explicit Ps2FloatMode(Mode mode)
+        : m_rounding(_MM_GET_ROUNDING_MODE()), m_flush(_MM_GET_FLUSH_ZERO_MODE()), m_denormals(_MM_GET_DENORMALS_ZERO_MODE())
+    {
+        set(mode == Game ? _MM_ROUND_TOWARD_ZERO : _MM_ROUND_NEAREST, mode == Game ? _MM_FLUSH_ZERO_ON : _MM_FLUSH_ZERO_OFF,
+            mode == Game ? _MM_DENORMALS_ZERO_ON : _MM_DENORMALS_ZERO_OFF);
+    }
+    ~Ps2FloatMode() { set(m_rounding, m_flush, m_denormals); }
+    Ps2FloatMode(const Ps2FloatMode &) = delete;
+    Ps2FloatMode &operator=(const Ps2FloatMode &) = delete;
+
+private:
+    static void set(unsigned int rounding, unsigned int flush, unsigned int denormals)
+    {
+        _MM_SET_ROUNDING_MODE(rounding);
+        _MM_SET_FLUSH_ZERO_MODE(flush);
+        _MM_SET_DENORMALS_ZERO_MODE(denormals);
+    }
+
+    unsigned int m_rounding, m_flush, m_denormals;
+};
+
 constexpr uint32_t PS2_FLOAT_MAX_BITS = 0x7FFFFFFFu;
 constexpr uint32_t PS2_FLOAT_EXP_MASK = 0x7F800000u;
 constexpr uint32_t PS2_FLOAT_SIGN_MASK = 0x80000000u;
 
-// True when a host float operation cannot be trusted with x: exponent 255, or exponent 0 with a mantissa.
-inline bool ps2_fspecial(float x)
+// A host result that may be wrong because the PS2 has larger numbers. An operand with exponent 255 is Inf or NaN to the
+// host and always leaves Inf or NaN in a sum or product, and a result past the host's range is cut off to 0x7F7FFFFF,
+// so testing the result is enough.
+inline bool ps2_fhuge(float x)
 {
-    const uint32_t t = std::bit_cast<uint32_t>(x) & 0x7FFFFFFFu;
-    return t != 0u && (t - 0x00800000u) >= 0x7F000000u;
+    return (std::bit_cast<uint32_t>(x) & PS2_FLOAT_MAX_BITS) >= 0x7F7FFFFFu;
 }
 
 inline double ps2_to_double(float x)
 {
-    uint32_t b = std::bit_cast<uint32_t>(x);
+    const uint32_t b = std::bit_cast<uint32_t>(x);
     const uint32_t exponent = b & PS2_FLOAT_EXP_MASK;
     if (exponent == 0u)
         return static_cast<double>(std::bit_cast<float>(b & PS2_FLOAT_SIGN_MASK));
@@ -178,6 +213,7 @@ inline double ps2_to_double(float x)
     return static_cast<double>(x);
 }
 
+// Cuts the value off to a PS2 float.
 inline float ps2_from_double(double d)
 {
     const double magnitude = std::fabs(d);
@@ -186,42 +222,49 @@ inline float ps2_from_double(double d)
         return std::bit_cast<float>(sign | PS2_FLOAT_MAX_BITS);
     if (magnitude < 0x1p-126)
         return std::bit_cast<float>(sign);
-    if (magnitude >= 0x1p128)
+    // Both formats keep the mantissa at the top, so the cut is a shift; the exponents differ by 1023 - 127.
+    const uint64_t bits = std::bit_cast<uint64_t>(magnitude);
+    return std::bit_cast<float>(sign | static_cast<uint32_t>((bits >> 29) - (uint64_t{1023 - 127} << 23)));
+}
+
+// Half of a float's last bit added to a double, so that cutting it off afterwards rounds to the nearest float.
+// Only for quotients and roots, which never lie exactly between two floats.
+inline double ps2_fnearest(double d)
+{
+    return std::bit_cast<double>(std::bit_cast<uint64_t>(d) + (uint64_t{1} << 28));
+}
+
+// What the adder sees of an operand whose exponent is that of the other one minus (index - 255).
+struct Ps2AdderMasks
+{
+    uint32_t mask[512];
+
+    constexpr Ps2AdderMasks() : mask{}
     {
-        // Convert one exponent lower, then put the exponent back as 255.
-        const uint32_t b = std::bit_cast<uint32_t>(static_cast<float>(d * 0.5));
-        if ((b & PS2_FLOAT_EXP_MASK) == PS2_FLOAT_EXP_MASK)
-            return std::bit_cast<float>(sign | PS2_FLOAT_MAX_BITS);
-        return std::bit_cast<float>(b + 0x00800000u);
+        for (int i = 0; i < 512; ++i)
+        {
+            const int below = i - 255;
+            mask[i] = below >= 25 ? PS2_FLOAT_SIGN_MASK : below >= 2 ? 0xFFFFFFFFu << (below - 1) : 0xFFFFFFFFu;
+        }
     }
-    // A value that rounds up to 2^128 comes out as the host's Inf pattern, which is 2^128 on the PS2.
-    return static_cast<float>(d);
+};
+inline constexpr Ps2AdderMasks PS2_ADDER_MASKS{};
+
+inline void ps2_fadder(float &a, float &b)
+{
+    const uint32_t ua = std::bit_cast<uint32_t>(a), ub = std::bit_cast<uint32_t>(b);
+    const uint32_t ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
+    a = std::bit_cast<float>(ua & PS2_ADDER_MASKS.mask[255u + eb - ea]);
+    b = std::bit_cast<float>(ub & PS2_ADDER_MASKS.mask[255u + ea - eb]);
 }
 
 PS2_FLOAT_NOINLINE inline float ps2_fadd_slow(float a, float b)
 {
-    // Zero operands and results end up here too; the host result is right for them.
-    const float r = a + b;
-    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
-        return r;
     return ps2_from_double(ps2_to_double(a) + ps2_to_double(b));
-}
-
-PS2_FLOAT_NOINLINE inline float ps2_fsub_slow(float a, float b)
-{
-    // Zero operands and results end up here too; the host result is right for them.
-    const float r = a - b;
-    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
-        return r;
-    return ps2_from_double(ps2_to_double(a) - ps2_to_double(b));
 }
 
 PS2_FLOAT_NOINLINE inline float ps2_fmul_slow(float a, float b)
 {
-    // Zero operands and results end up here too; the host result is right for them.
-    const float r = a * b;
-    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
-        return r;
     return ps2_from_double(ps2_to_double(a) * ps2_to_double(b));
 }
 
@@ -232,83 +275,83 @@ PS2_FLOAT_NOINLINE inline float ps2_fdiv_slow(float a, float b)
     const uint32_t ub = std::bit_cast<uint32_t>(b);
     if ((ub & PS2_FLOAT_EXP_MASK) == 0u)
         return std::bit_cast<float>(((ua ^ ub) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
-    const float r = a / b;
-    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
-        return r;
-    return ps2_from_double(ps2_to_double(a) / ps2_to_double(b));
-}
-
-// sqrt(|ft|); the result is never negative, sqrt(-0) is +0.
-PS2_FLOAT_NOINLINE inline float ps2_fsqrt_slow(float a)
-{
-    if ((std::bit_cast<uint32_t>(a) & PS2_FLOAT_EXP_MASK) == 0u)
-        return 0.0f;
-    return ps2_from_double(std::sqrt(std::fabs(ps2_to_double(a))));
-}
-
-// fs / sqrt(|ft|). The sign of ft is ignored everywhere, so a zero ft gives +-max with the sign of fs alone.
-PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b)
-{
-    if ((std::bit_cast<uint32_t>(b) & PS2_FLOAT_EXP_MASK) == 0u)
-        return std::bit_cast<float>((std::bit_cast<uint32_t>(a) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
-    // The root is rounded to a float before the division, as on the hardware.
-    const float root = ps2_from_double(std::sqrt(std::fabs(ps2_to_double(b))));
-    return ps2_from_double(ps2_to_double(a) / static_cast<double>(root));
-}
-
-// True when a, b and the host result r are all normal numbers, so r is also the PS2 result.
-inline bool ps2_fall_normal(float a, float b, float r)
-{
-    // Doubling drops the sign; adding one exponent step wraps exponent 255 round to 0 next to exponent 0.
-    const uint32_t sa = std::bit_cast<uint32_t>(a) * 2u + 0x01000000u;
-    const uint32_t sb = std::bit_cast<uint32_t>(b) * 2u + 0x01000000u;
-    const uint32_t sr = std::bit_cast<uint32_t>(r) * 2u + 0x01000000u;
-    uint32_t lowest = sa < sb ? sa : sb;
-    lowest = lowest < sr ? lowest : sr;
-    return lowest >= 0x02000000u;
-}
-
-// The same test on the result alone. An exponent-255 operand always leaves exponent 255 in the host result
-// of an addition, subtraction or multiplication (Inf or NaN), so this finds those operands as well.
-inline bool ps2_fnormal(float r)
-{
-    return (std::bit_cast<uint32_t>(r) * 2u + 0x01000000u) >= 0x02000000u;
+    return ps2_from_double(ps2_fnearest(ps2_to_double(a) / ps2_to_double(b)));
 }
 
 inline float ps2_fadd(float a, float b)
 {
+    ps2_fadder(a, b);
     const float r = a + b;
-    return ps2_fnormal(r) ? r : ps2_fadd_slow(a, b);
+    return ps2_fhuge(r) ? ps2_fadd_slow(a, b) : r;
 }
 
 inline float ps2_fsub(float a, float b)
 {
-    const float r = a - b;
-    return ps2_fnormal(r) ? r : ps2_fsub_slow(a, b);
+    return ps2_fadd(a, -b);
 }
 
 inline float ps2_fmul(float a, float b)
 {
     const float r = a * b;
-    return ps2_fnormal(r) ? r : ps2_fmul_slow(a, b);
+    return ps2_fhuge(r) ? ps2_fmul_slow(a, b) : r;
+}
+
+// acc + a * b. A product that is too large decides the result, whatever the accumulator holds.
+inline float ps2_fmadd(float acc, float a, float b)
+{
+    const float product = ps2_fmul(a, b);
+    if ((std::bit_cast<uint32_t>(product) & PS2_FLOAT_MAX_BITS) == PS2_FLOAT_MAX_BITS)
+        return product;
+    return ps2_fadd(acc, product);
+}
+
+inline float ps2_fmsub(float acc, float a, float b)
+{
+    return ps2_fmadd(acc, -a, b);
 }
 
 inline float ps2_fdiv(float a, float b)
 {
-    const float r = a / b;
-    return ps2_fall_normal(a, b, r) ? r : ps2_fdiv_slow(a, b);
+    const uint32_t ea = std::bit_cast<uint32_t>(a) & PS2_FLOAT_EXP_MASK, eb = std::bit_cast<uint32_t>(b) & PS2_FLOAT_EXP_MASK;
+    if (eb == 0u || ea == PS2_FLOAT_EXP_MASK || eb == PS2_FLOAT_EXP_MASK)
+        return ps2_fdiv_slow(a, b);
+    return ps2_from_double(ps2_fnearest(static_cast<double>(a) / static_cast<double>(b)));
 }
 
+// sqrt(|ft|); the result is never negative, sqrt(-0) is +0.
 inline float ps2_fsqrt(float a)
 {
-    const float r = std::sqrt(a);
-    return ps2_fall_normal(a, a, r) ? r : ps2_fsqrt_slow(a);
+    return ps2_from_double(ps2_fnearest(std::sqrt(std::fabs(ps2_to_double(a)))));
 }
 
+// fs / sqrt(|ft|). The sign of ft is ignored everywhere, so a zero ft gives +-max with the sign of fs alone. The root is
+// rounded to a float before the division. The recorded results fit a quotient that goes up from three quarters of its last
+// bit, not from a half as in DIV.
 inline float ps2_frsqrt(float a, float b)
 {
-    const float r = a / std::sqrt(b);
-    return ps2_fall_normal(a, b, r) ? r : ps2_frsqrt_slow(a, b);
+    if ((std::bit_cast<uint32_t>(b) & PS2_FLOAT_EXP_MASK) == 0u)
+        return std::bit_cast<float>((std::bit_cast<uint32_t>(a) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
+    const double quotient = ps2_to_double(a) / static_cast<double>(ps2_fsqrt(b));
+    return ps2_from_double(std::bit_cast<double>(std::bit_cast<uint64_t>(quotient) + (uint64_t{1} << 27)));
+}
+
+// An integer that orders floats as C.EQ.S, C.LT.S and C.LE.S do: exponent 0 is zero, exponent 255 is a number.
+inline int32_t ps2_forder(float x)
+{
+    const uint32_t b = std::bit_cast<uint32_t>(x);
+    if ((b & PS2_FLOAT_EXP_MASK) == 0u)
+        return 0;
+    const int32_t magnitude = static_cast<int32_t>(b & PS2_FLOAT_MAX_BITS);
+    return (b & PS2_FLOAT_SIGN_MASK) ? -magnitude : magnitude;
+}
+
+// CVT.W.S cuts off the fraction, and gives the largest integer for anything outside the range.
+inline int32_t ps2_cvt_w_s(float x)
+{
+    const uint32_t b = std::bit_cast<uint32_t>(x);
+    if ((b & PS2_FLOAT_EXP_MASK) >= 0x4F000000u)
+        return (b & PS2_FLOAT_SIGN_MASK) ? INT32_MIN : INT32_MAX;
+    return static_cast<int32_t>(x);
 }
 
 // FCR31 bits as the EE Core Users Manual names them.
@@ -376,59 +419,54 @@ inline float ps2_cvt_s_w(int32_t value)
 enum class Ps2VecOp
 {
     Add,
-    Sub,
     Mul
 };
 
-// Lane by lane through the scalar helpers; only reached when a result lane has exponent 255.
+// Lane by lane through the scalar helpers; only reached when a result lane is too large for the host.
 PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
 {
     alignas(16) float la[4], lb[4], lr[4];
     _mm_store_ps(la, a);
     _mm_store_ps(lb, b);
     for (int i = 0; i < 4; ++i)
-    {
-        switch (op)
-        {
-        case Ps2VecOp::Add:
-            lr[i] = ps2_fadd_slow(la[i], lb[i]);
-            break;
-        case Ps2VecOp::Sub:
-            lr[i] = ps2_fsub_slow(la[i], lb[i]);
-            break;
-        default:
-            lr[i] = ps2_fmul_slow(la[i], lb[i]);
-            break;
-        }
-    }
+        lr[i] = op == Ps2VecOp::Mul ? ps2_fmul(la[i], lb[i]) : ps2_fadd(la[i], lb[i]);
     return _mm_load_ps(lr);
 }
 
-// r is the host result of a op b. As in ps2_fnormal, testing r alone finds every lane that needs the double
-// path. Results with exponent 0 are flushed to +-0.
-inline __m128 ps2_vfinish(__m128 a, __m128 b, __m128 r, Ps2VecOp op)
+inline bool ps2_vhuge(__m128 r)
 {
-    const __m128i expMask = _mm_set1_epi32(0x7F800000);
-    const __m128i rexp = _mm_and_si128(_mm_castps_si128(r), expMask);
-    if (_mm_movemask_epi8(_mm_cmpeq_epi32(rexp, expMask)) != 0)
-        return ps2_vslow(a, b, op);
-    const __m128i flush = _mm_and_si128(_mm_cmpeq_epi32(rexp, _mm_setzero_si128()), _mm_set1_epi32(0x7FFFFFFF));
-    return _mm_castsi128_ps(_mm_andnot_si128(flush, _mm_castps_si128(r)));
+    const __m128i magnitude = _mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7FFFFFFF));
+    return _mm_movemask_epi8(_mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7F7FFFFE))) != 0;
+}
+
+// What the adder sees of small next to large (see ps2_fadder): with an exponent at least two lower, small is cut off
+// one bit below the last bit of large. Adding and taking off a power of two whose last bit is that one does the cut.
+inline __m128 ps2_vadder(__m128 small, __m128 large)
+{
+    const __m128i expMask = _mm_set1_epi32(0x7F800000), step = _mm_set1_epi32(0x00800000);
+    const __m128 sign = _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN));
+    const __m128i below = _mm_sub_epi32(_mm_and_si128(_mm_castps_si128(large), expMask), step);
+    const __m128i applies = _mm_cmpgt_epi32(below, _mm_and_si128(_mm_castps_si128(small), expMask));
+    const __m128 power = _mm_castsi128_ps(_mm_and_si128(below, applies));
+    const __m128 cut = _mm_sub_ps(_mm_add_ps(_mm_andnot_ps(sign, small), power), power);
+    return PS2_BLENDV_PS(small, _mm_or_ps(cut, _mm_and_ps(sign, small)), _mm_castsi128_ps(applies));
 }
 
 inline __m128 ps2_vadd(__m128 a, __m128 b)
 {
-    return ps2_vfinish(a, b, _mm_add_ps(a, b), Ps2VecOp::Add);
+    const __m128 r = _mm_add_ps(ps2_vadder(a, b), ps2_vadder(b, a));
+    return ps2_vhuge(r) ? ps2_vslow(a, b, Ps2VecOp::Add) : r;
 }
 
 inline __m128 ps2_vsub(__m128 a, __m128 b)
 {
-    return ps2_vfinish(a, b, _mm_sub_ps(a, b), Ps2VecOp::Sub);
+    return ps2_vadd(a, _mm_xor_ps(b, _mm_castsi128_ps(_mm_set1_epi32(INT32_MIN))));
 }
 
 inline __m128 ps2_vmul(__m128 a, __m128 b)
 {
-    return ps2_vfinish(a, b, _mm_mul_ps(a, b), Ps2VecOp::Mul);
+    const __m128 r = _mm_mul_ps(a, b);
+    return ps2_vhuge(r) ? ps2_vslow(a, b, Ps2VecOp::Mul) : r;
 }
 
 // PS2 VU (Vector Unit) operations
@@ -927,121 +965,28 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
 #define FPU_ADD_S(a, b) ps2_fadd((float)(a), (float)(b))
 #define FPU_SUB_S(a, b) ps2_fsub((float)(a), (float)(b))
 #define FPU_MUL_S(a, b) ps2_fmul((float)(a), (float)(b))
+#define FPU_MADD_S(acc, a, b) ps2_fmadd((float)(acc), (float)(a), (float)(b))
+#define FPU_MSUB_S(acc, a, b) ps2_fmsub((float)(acc), (float)(a), (float)(b))
 #define FPU_DIV_S(a, b) ps2_fdiv((float)(a), (float)(b))
 #define FPU_RSQRT_S(a, b) ps2_frsqrt((float)(a), (float)(b))
 #define FPU_SQRT_S(a) ps2_fsqrt((float)(a))
 #define FPU_ABS_S(a) fabsf((float)(a))
 #define FPU_MOV_S(a) ((float)(a))
 #define FPU_NEG_S(a) (-(float)(a))
-#define FPU_ROUND_L_S(a) ((int64_t)roundf((float)(a)))
-#define FPU_TRUNC_L_S(a) ((int64_t)(float)(a))
-#define FPU_CEIL_L_S(a) ((int64_t)ceilf((float)(a)))
-#define FPU_FLOOR_L_S(a) ((int64_t)floorf((float)(a)))
-#define FPU_ROUND_W_S(a) ((int32_t)nearbyintf((float)(a)))
-#define FPU_TRUNC_W_S(a) ((int32_t)(float)(a))
-#define FPU_CEIL_W_S(a) ((int32_t)ceilf((float)(a)))
-#define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
 #define FPU_CVT_S_W(a) ps2_cvt_s_w((int32_t)(a))
-#define FPU_CVT_S_L(a) ((float)(int64_t)(a))
-#define FPU_CVT_W_S(a) ((int32_t)nearbyintf((float)(a)))
-#define FPU_CVT_L_S(a) ((int64_t)(float)(a))
-#define FPU_C_F_S(a, b) (0)
-#define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_EQ_S(a, b) ((float)(a) == (float)(b))
-#define FPU_C_UEQ_S(a, b) ((float)(a) == (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_OLT_S(a, b) ((float)(a) < (float)(b))
-#define FPU_C_ULT_S(a, b) ((float)(a) < (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_OLE_S(a, b) ((float)(a) <= (float)(b))
-#define FPU_C_ULE_S(a, b) ((float)(a) <= (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_SF_S(a, b) (0)
-#define FPU_C_NGLE_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_SEQ_S(a, b) ((float)(a) == (float)(b))
-#define FPU_C_NGL_S(a, b) ((float)(a) == (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_LT_S(a, b) ((float)(a) < (float)(b))
-#define FPU_C_NGE_S(a, b) ((float)(a) < (float)(b) || isnan((float)(a)) || isnan((float)(b)))
-#define FPU_C_LE_S(a, b) ((float)(a) <= (float)(b))
-#define FPU_C_NGT_S(a, b) ((float)(a) <= (float)(b) || isnan((float)(a)) || isnan((float)(b)))
+#define FPU_CVT_W_S(a) ps2_cvt_w_s((float)(a))
+#define FPU_C_EQ_S(a, b) (ps2_forder((float)(a)) == ps2_forder((float)(b)))
+#define FPU_C_LT_S(a, b) (ps2_forder((float)(a)) < ps2_forder((float)(b)))
+#define FPU_C_LE_S(a, b) (ps2_forder((float)(a)) <= ps2_forder((float)(b)))
 
-// QFSRV: Quadword Funnel Shift Right Variable
-// Concatenates rs || rt (256 bits) and right-shifts by SA bits, taking lower 128 bits.
+// QFSRV: rs and rt as one 256-bit value, shifted right by SA; the low half is the result. SA holds a number of bytes from
+// 0 to 15 and nothing else: MTSA with 16 leaves 0, and MFSA returns the same count (ps2autotests cpu/ee_simd/funnel).
 inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
 {
-    if (sa == 0)
-        return rt;
-    if (sa >= 128)
-    {
-        if (sa >= 256)
-            return _mm_setzero_si128();
-        uint32_t shift = sa - 128;
-        if (shift == 0)
-            return rs;
-        // Shift rs right by (sa-128) bits
-        uint32_t byteShift = shift / 8;
-        uint32_t bitShift = shift % 8;
-        // Byte shift rs right
-        alignas(16) uint8_t buf[16] = {};
-        alignas(16) uint8_t src[16];
-        _mm_store_si128((__m128i *)src, rs);
-        for (uint32_t i = 0; i + byteShift < 16; i++)
-            buf[i] = src[i + byteShift];
-        __m128i result = _mm_load_si128((__m128i *)buf);
-        if (bitShift > 0)
-            result = _mm_or_si128(_mm_srli_epi64(result, bitShift),
-                                  _mm_slli_epi64(_mm_bsrli_si128(result, 8), 64 - bitShift));
-        return result;
-    }
-    // sa is 1..127: result = (rs || rt) >> sa, lower 128 bits
-    uint32_t byteShift = sa / 8;
-    uint32_t bitShift = sa % 8;
-    alignas(16) uint8_t combined[32];
-    _mm_store_si128((__m128i *)(combined), rt);      // low 128 bits
-    _mm_store_si128((__m128i *)(combined + 16), rs); // high 128 bits
-    // Shift right by byteShift bytes
-    alignas(16) uint8_t shifted[16];
-    for (uint32_t i = 0; i < 16; i++)
-        shifted[i] = (i + byteShift < 32) ? combined[i + byteShift] : 0;
-    __m128i result = _mm_load_si128((__m128i *)shifted);
-    if (bitShift > 0)
-    {
-        uint8_t extra = (byteShift + 16 < 32) ? combined[byteShift + 16] : 0;
-        __m128i hi_byte = _mm_insert_epi8(_mm_setzero_si128(), extra, 15);
-        alignas(16) uint8_t src32[32];
-        for (uint32_t i = 0; i < 32; i++)
-            src32[i] = combined[i];
-        uint64_t lo0, lo1, hi0, hi1;
-        std::memcpy(&lo0, src32, 8);
-        std::memcpy(&lo1, src32 + 8, 8);
-        std::memcpy(&hi0, src32 + 16, 8);
-        std::memcpy(&hi1, src32 + 24, 8);
-        // 256-bit right shift by sa bits
-        uint64_t r0, r1;
-        if (sa < 64)
-        {
-            r0 = (lo0 >> sa) | (lo1 << (64 - sa));
-            r1 = (lo1 >> sa) | (hi0 << (64 - sa));
-        }
-        else if (sa < 128)
-        {
-            uint32_t s = sa - 64;
-            if (s == 0)
-            {
-                r0 = lo1;
-                r1 = hi0;
-            }
-            else
-            {
-                r0 = (lo1 >> s) | (hi0 << (64 - s));
-                r1 = (hi0 >> s) | (hi1 << (64 - s));
-            }
-        }
-        else
-        {
-            r0 = 0;
-            r1 = 0; // handled above
-        }
-        result = _mm_set_epi64x((long long)r1, (long long)r0);
-    }
-    return result;
+    alignas(16) uint8_t both[32];
+    _mm_store_si128(reinterpret_cast<__m128i *>(both), rt);
+    _mm_store_si128(reinterpret_cast<__m128i *>(both + 16), rs);
+    return _mm_loadu_si128(reinterpret_cast<const __m128i *>(both + (sa & 15u)));
 }
 #define PS2_QFSRV(rs, rt, sa) ps2_qfsrv((__m128i)(rs), (__m128i)(rt), (uint32_t)(sa))
 #define PS2_PCPYLD(rs, rt) _mm_unpacklo_epi64(rt, rs)

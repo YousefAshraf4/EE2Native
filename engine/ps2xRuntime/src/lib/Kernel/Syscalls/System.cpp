@@ -414,7 +414,7 @@ namespace ps2_syscalls
         invocation.tag = syscallNumber;
         invocation.context = *ctx;
         invocation.context.pc = handler;
-        SET_GPR_U32(&invocation.context, 29, scheduler.invocationStackTop());
+        SET_GPR_U32(&invocation.context, 29, 0u);
         SET_GPR_U32(&invocation.context, 31, 0u);
         invocation.onComplete = [](const R5900Context &completed, R5900Context &parent)
         {
@@ -518,12 +518,6 @@ namespace ps2_syscalls
         }
 
         scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
-        if (stack != 0u && stackSize != 0u && stackSize < PS2_RAM_SIZE)
-        {
-            // crt0 often places the main stack in the top of RAM, where callback stacks are carved from.
-            const uint32_t stackBase = stack == 0xFFFFFFFFu ? PS2_RAM_SIZE - stackSize : stack;
-            runtime->excludeAsyncCallbackStackRange(stackBase, stackBase + stackSize);
-        }
         setReturnU32(ctx, sp);
     }
 
@@ -535,19 +529,23 @@ namespace ps2_syscalls
 
         const uint32_t heapBase = (heapBaseRaw + 0xFu) & ~0xFu;
 
-        // Silent Hill and other games often pass -1 (0xFFFFFFFF) to mean "rest of RAM".
-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
-        uint32_t heapLimit = kDefaultGuestHeapEnd;
-
+        // A size of -1 means "up to the main thread's stack", which most games put at the top of memory.
+        uint32_t heapLimit = 0x01F00000u;
+        if (runtime)
+        {
+            const GuestThread *main = runtime->eeScheduler().thread(EeScheduler::kMainThreadId);
+            const uint32_t stack = main ? main->stack & 0x1FFFFFFFu : 0u;
+            if (stack > heapBase && stack < PS2_RAM_SIZE)
+                heapLimit = stack;
+        }
         if (heapSize != 0u && heapSize != 0xFFFFFFFFu)
         {
             const uint64_t candidate = static_cast<uint64_t>(heapBase) + static_cast<uint64_t>(heapSize);
-            heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, kDefaultGuestHeapEnd));
+            heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, PS2_RAM_SIZE));
         }
-
         if (heapLimit <= heapBase)
         {
-            heapLimit = kDefaultGuestHeapEnd;
+            heapLimit = PS2_RAM_SIZE;
         }
 
         if (runtime)

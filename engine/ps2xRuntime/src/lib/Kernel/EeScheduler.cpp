@@ -15,20 +15,21 @@ namespace
 {
     constexpr int KE_OK = 0;
     constexpr int KE_ERROR = -1;
-    constexpr int KE_ILLEGAL_PRIORITY = -403;
-    constexpr int KE_ILLEGAL_THID = -406;
-    constexpr int KE_UNKNOWN_THID = -407;
-    constexpr int KE_UNKNOWN_SEMID = -408;
-    constexpr int KE_UNKNOWN_EVFID = -409;
-    constexpr int KE_DORMANT = -413;
-    constexpr int KE_NOT_DORMANT = -414;
-    constexpr int KE_NOT_SUSPEND = -415;
-    constexpr int KE_NOT_WAIT = -416;
-    constexpr int KE_RELEASE_WAIT = -418;
-    constexpr int KE_SEMA_ZERO = -419;
-    constexpr int KE_SEMA_OVF = -420;
-    constexpr int KE_EVF_COND = -421;
-    constexpr int KE_WAIT_DELETE = -425;
+    // The EE's kernel has one answer for every failure (ps2autotests kernel/ee/thread). The names say what went wrong.
+    constexpr int KE_ILLEGAL_PRIORITY = -1;
+    constexpr int KE_ILLEGAL_THID = -1;
+    constexpr int KE_UNKNOWN_THID = -1;
+    constexpr int KE_UNKNOWN_SEMID = -1;
+    constexpr int KE_UNKNOWN_EVFID = -1;
+    constexpr int KE_DORMANT = -1;
+    constexpr int KE_NOT_DORMANT = -1;
+    constexpr int KE_NOT_SUSPEND = -1;
+    constexpr int KE_NOT_WAIT = -1;
+    constexpr int KE_RELEASE_WAIT = -1;
+    constexpr int KE_SEMA_ZERO = -1;
+    constexpr int KE_SEMA_OVF = -1;
+    constexpr int KE_EVF_COND = -1;
+    constexpr int KE_WAIT_DELETE = -1;
 
     constexpr uint32_t WEF_OR = 0x01u;
     constexpr uint32_t WEF_CLEAR = 0x10u;
@@ -157,6 +158,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
 
 void EeScheduler::run()
 {
+    const Ps2FloatMode gameFloat(Ps2FloatMode::Game);
     assertExecutor();
     m_running.store(true, std::memory_order_release);
 
@@ -191,10 +193,7 @@ void EeScheduler::run()
                 owner->status = EeThreadStatus::Running;
                 m_currentThreadId = owner->id;
                 renewTimeSlice();
-                if (getRegU32(&invocation.context, 29) == 0u)
-                {
-                    SET_GPR_U32(&invocation.context, 29, invocationStackTop());
-                }
+                giveInvocationStack(invocation);
                 owner->invocations.push_back(std::move(invocation));
             }
         }
@@ -266,10 +265,7 @@ void EeScheduler::run()
         {
             GuestInvocation invocation = std::move(m_pendingInvocations.front());
             m_pendingInvocations.pop_front();
-            if (getRegU32(&invocation.context, 29) == 0u)
-            {
-                SET_GPR_U32(&invocation.context, 29, invocationStackTop());
-            }
+            giveInvocationStack(invocation);
             running->invocations.push_back(std::move(invocation));
             continue;
         }
@@ -304,7 +300,10 @@ void EeScheduler::run()
         {
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
+            const uint32_t entry = context.pc;
             function(m_rdram, &context, &m_runtime);
+            if (context.pc == entry && m_runtime.isReplaced(entry))
+                context.pc = getRegU32(&context, 31);
             m_guestExecuting.store(false, std::memory_order_release);
             m_insideInterrupt = false;
         }
@@ -404,6 +403,12 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
 {
     advanceGuestCycles(cycles);
     flushIopCycles();
+}
+
+uint64_t EeScheduler::readCycle() noexcept
+{
+    advanceGuestCycles(4u);
+    return m_eeCycle;
 }
 
 void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
@@ -521,7 +526,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
     target->context = R5900Context{};
     target->context.pc = target->entry;
     target->arg = arg;
-    target->suspendCount = 0;
+    target->suspended = false;
     target->wakeupCount = 0;
     target->wait = {};
     SET_GPR_U32(&target->context, 4, arg);
@@ -602,11 +607,20 @@ int EeScheduler::suspendThread(int id, bool interruptSafe)
     {
         return KE_DORMANT;
     }
+    if (target->suspended)
+    {
+        return KE_NOT_WAIT;
+    }
 
-    ++target->suspendCount;
+    target->suspended = true;
     switch (target->status)
     {
     case EeThreadStatus::Running:
+        // A thread that suspends itself is marked, but goes on until something else takes the processor from it.
+        if (!interruptSafe)
+        {
+            break;
+        }
         target->status = EeThreadStatus::Suspended;
         m_currentThreadId = 0;
         m_rescheduleRequested = true;
@@ -644,15 +658,11 @@ int EeScheduler::resumeThread(int id, bool interruptSafe)
     {
         return KE_UNKNOWN_THID;
     }
-    if (target->suspendCount == 0)
+    if (!target->suspended)
     {
         return KE_NOT_SUSPEND;
     }
-    --target->suspendCount;
-    if (target->suspendCount != 0)
-    {
-        return KE_OK;
-    }
+    target->suspended = false;
     if (target->status == EeThreadStatus::WaitingSuspended)
     {
         target->status = EeThreadStatus::Waiting;
@@ -1141,10 +1151,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     assertExecutor();
     GuestThread *owner = currentThread();
     assert(owner != nullptr);
-    if (getRegU32(&invocation.context, 29) == 0u)
-    {
-        SET_GPR_U32(&invocation.context, 29, invocationStackTop());
-    }
+    giveInvocationStack(invocation);
     invocation.sequence = ++m_invocationSequence;
     owner->invocations.push_back(std::move(invocation));
     publishSnapshot();
@@ -1159,10 +1166,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     assert(!invocations.empty());
     for (auto it = invocations.rbegin(); it != invocations.rend(); ++it)
     {
-        if (getRegU32(&it->context, 29) == 0u)
-        {
-            SET_GPR_U32(&it->context, 29, invocationStackTop());
-        }
+        giveInvocationStack(*it);
         it->sequence = ++m_invocationSequence;
         owner->invocations.push_back(std::move(*it));
     }
@@ -1184,36 +1188,41 @@ bool EeScheduler::hasInvocation(GuestInvocationKind kind, uint64_t tag) const
                        });
 }
 
-uint32_t EeScheduler::invocationStackTop()
+void EeScheduler::giveInvocationStack(GuestInvocation &invocation)
 {
     assertExecutor();
-    const GuestThread *owner = currentThread();
-    if (!owner)
+    if (getRegU32(&invocation.context, 29) != 0u)
+        return;
+    const auto inUse = [this](uint32_t top)
     {
-        throw std::logic_error("EE invocation stack requested without a current guest context");
-    }
-    const size_t depth = owner ? owner->invocations.size() : 0u;
-    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(owner->id)) << 32u) |
-                         static_cast<uint32_t>(depth);
-    const auto existing = m_invocationStackTops.find(key);
-    if (existing != m_invocationStackTops.end())
+        for (const auto &[id, item] : m_threads)
+            for (const GuestInvocation &other : item.invocations)
+                if (other.stackTop == top)
+                    return true;
+        return false;
+    };
+    const auto free = std::find_if_not(m_invocationStacks.begin(), m_invocationStacks.end(), inUse);
+    if (free != m_invocationStacks.end())
     {
-        return existing->second;
+        invocation.stackTop = *free;
     }
-    constexpr uint32_t kInvocationStackSize = 0x4000u;
-    const uint32_t top = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
-    if (top == 0u)
+    else
     {
-        throw std::runtime_error("EE invocation stack space exhausted");
+        constexpr uint32_t kInvocationStackSize = 0x4000u;
+        invocation.stackTop = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
+        if (invocation.stackTop == 0u)
+        {
+            throw std::runtime_error("EE invocation stack space exhausted");
+        }
+        m_invocationStacks.push_back(invocation.stackTop);
     }
-    m_invocationStackTops.emplace(key, top);
-    return top;
+    SET_GPR_U32(&invocation.context, 29, invocation.stackTop);
 }
 
 int EeScheduler::addIrqHandler(bool dmac,
                                uint32_t cause,
                                uint32_t handler,
-                               bool append,
+                               int next,
                                uint32_t argument,
                                uint32_t gp,
                                uint32_t sp)
@@ -1226,8 +1235,24 @@ int EeScheduler::addIrqHandler(bool dmac,
     {
         return KE_ERROR;
     }
+    // next: 0 puts the handler first, -1 last, and the number of a handler right before that one.
     int &head = dmac ? m_dmacHeadOrder : m_intcHeadOrder;
     int &tail = dmac ? m_dmacTailOrder : m_intcTailOrder;
+    int order = 0;
+    if (const auto before = next > 0 ? handlers.find(next) : handlers.end(); before != handlers.end())
+    {
+        order = before->second.order;
+        for (auto &[otherId, other] : handlers)
+        {
+            (void)otherId;
+            other.order += other.order >= order ? 1 : 0;
+        }
+        ++tail;
+    }
+    else
+    {
+        order = next == 0 ? --head : ++tail;
+    }
     handlers.emplace(id,
                      EeIrqHandler{id,
                                   cause,
@@ -1236,7 +1261,7 @@ int EeScheduler::addIrqHandler(bool dmac,
                                   gp,
                                   sp,
                                   true,
-                                  append ? ++tail : --head});
+                                  order});
     return id;
 }
 
@@ -1285,6 +1310,10 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
 bool EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
 {
     assertExecutor();
+    if (!dmac && cause < 15u)
+    {
+        m_runtime.memory().setIntcStatus(cause); // for a game that looks at INTC_STAT instead of using a handler
+    }
     const uint32_t mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
     if (cause < 32u && (mask & (1u << cause)) == 0u)
     {
@@ -1303,10 +1332,18 @@ bool EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
     }
     std::sort(matching.begin(), matching.end(), [](const EeIrqHandler &left, const EeIrqHandler &right)
               { return left.order < right.order; });
+    const uint64_t chain = ++m_invocationSequence;
     for (const EeIrqHandler &handler : matching)
     {
         GuestInvocation invocation{};
         invocation.kind = GuestInvocationKind::Interrupt;
+        invocation.chain = chain;
+        invocation.onComplete = [this, chain](const R5900Context &finished, R5900Context &)
+        {
+            // A handler that returns a negative number ends the interrupt: the handlers after it do not run.
+            if (static_cast<int32_t>(getRegU32(&finished, 2)) < 0)
+                std::erase_if(m_pendingInvocations, [chain](const GuestInvocation &item) { return item.chain == chain; });
+        };
         invocation.context.pc = handler.handler;
         SET_GPR_U32(&invocation.context, 4, cause);
         SET_GPR_U32(&invocation.context, 5, handler.argument);
@@ -1544,7 +1581,7 @@ void EeScheduler::publishSnapshot()
         snapshot.status = item.status;
         snapshot.waitReason = item.wait.reason;
         snapshot.waitId = waitObjectId(item.wait);
-        snapshot.suspendCount = item.suspendCount;
+        snapshot.suspended = item.suspended;
         snapshot.wakeupCount = item.wakeupCount;
         snapshot.invocationDepth = static_cast<uint32_t>(item.invocations.size());
         next.threads.push_back(snapshot);
@@ -1618,6 +1655,11 @@ GuestThread &EeScheduler::acquireInvocationThread()
 void EeScheduler::enqueueReady(GuestThread &item, bool front)
 {
     assert(item.currentPriority >= 0 && item.currentPriority < kPriorityCount);
+    if (item.suspended)
+    {
+        item.status = EeThreadStatus::Suspended;
+        return;
+    }
     item.status = EeThreadStatus::Ready;
     auto &queue = m_readyQueues[item.currentPriority];
     if (front)
@@ -1678,7 +1720,7 @@ void EeScheduler::makeDormant(GuestThread &item)
     item.currentPriority = item.initialPriority;
     item.wait = {};
     item.resumeCompletion = {};
-    item.suspendCount = 0;
+    item.suspended = false;
     item.wakeupCount = 0;
     item.invocations.clear();
 }
@@ -1718,7 +1760,8 @@ void EeScheduler::blockCurrent(EeWaitState wait)
     GuestThread *self = currentThread();
     assert(self != nullptr);
     self->wait = std::move(wait);
-    self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
+    self->status = EeThreadStatus::Waiting; // the wait replaces the mark of a thread that suspended itself
+    self->suspended = false;
     m_currentThreadId = 0;
     publishSnapshot();
     throw EeDispatcherTransfer{};
@@ -1730,7 +1773,7 @@ void EeScheduler::makeReady(GuestThread &item, int result, bool interruptSafe)
     item.wait = {};
     setReturnS32(&item.activeContext(), result);
     item.resumeCompletion = std::move(completion);
-    if (item.suspendCount != 0)
+    if (item.suspended)
     {
         item.status = EeThreadStatus::Suspended;
         return;

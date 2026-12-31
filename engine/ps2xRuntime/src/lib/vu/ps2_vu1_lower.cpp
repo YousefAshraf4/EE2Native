@@ -3,6 +3,8 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_vu1_detail.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
 
 #include <cmath>
 #include <cstring>
@@ -10,59 +12,78 @@
 
 namespace
 {
+    // The elementary functions are series with these coefficients. The order of the steps is the one that comes
+    // closest to the results that a real PS2 gives (ps2autotests, tests/vu/lower/efu); they agree to the last
+    // one or two bits.
+    float coefficient(uint32_t bits)
+    {
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    // `value` is (x - 1) / (x + 1), or (y - x) / (y + x) for the angle of a vector.
     float vuEatan(float value)
     {
-        constexpr float coefficients[] = {
-            0.999999344348907f,
-            -0.333298563957214f,
-            0.199465364217758f,
-            -0.13085337519646f,
-            0.096420042216778f,
-            -0.055909886956215f,
-            0.021861229091883f,
-            -0.004054057877511f};
-        constexpr float quarterPi = 0.785398185253143f;
+        static constexpr uint32_t coefficients[] = {0x3F7FFFF5u, 0xBEAAA61Cu, 0x3E4C40A6u, 0xBE0E6C63u,
+                                                    0x3DC577DFu, 0xBD6501C4u, 0x3CB31652u, 0xBB84D7E7u};
+        const float squared = ps2_fmul(value, value);
+        float power = value;
+        float sum = ps2_fmul(coefficient(coefficients[0]), power);
+        for (int index = 1; index < 8; ++index)
+        {
+            power = ps2_fmul(power, squared);
+            sum = ps2_fadd(sum, ps2_fmul(coefficient(coefficients[index]), power));
+        }
+        return ps2_fadd(sum, coefficient(0x3F490FDAu)); // a quarter of pi
+    }
 
-        const float squared = value * value;
-        float polynomial = coefficients[7];
-        for (int index = 6; index >= 0; --index)
-            polynomial = coefficients[index] + squared * polynomial;
-        return quarterPi + value * polynomial;
+    float vuEatanRatio(float y, float x)
+    {
+        return vuEatan(ps2_fdiv(ps2_fsub(y, x), ps2_fadd(y, x)));
     }
 
     float vuEsin(float value)
     {
-        constexpr float coefficients[] = {
-            1.0f,
-            -0.166666567325592f,
-            0.008333025500178f,
-            -0.000198074136279f,
-            0.000002601886990f};
-
-        const float squared = value * value;
-        float polynomial = coefficients[4];
-        for (int index = 3; index >= 0; --index)
-            polynomial = coefficients[index] + squared * polynomial;
-        return value * polynomial;
+        static constexpr uint32_t coefficients[] = {0xBE2AAAA4u, 0x3C08873Eu, 0xB94FB21Fu, 0x362E9C14u};
+        const float squared = ps2_fmul(value, value);
+        float power = value;
+        float sum = value;
+        for (uint32_t bits : coefficients)
+        {
+            power = ps2_fmul(power, squared);
+            sum = ps2_fadd(sum, ps2_fmul(coefficient(bits), power));
+        }
+        return sum;
     }
 
+    // e to the power of minus `value`.
     float vuEexp(float value)
     {
-        constexpr float coefficients[] = {
-            0.249998688697815f,
-            0.031257584691048f,
-            0.002591371303424f,
-            0.000171562001924f,
-            0.000005430199963f,
-            0.000000690600018f};
+        static constexpr uint32_t coefficients[] = {0x3E7FFFA8u, 0x3D0007F4u, 0x3B29D3FFu,
+                                                    0x3933E553u, 0x36B63510u, 0x353961ACu};
+        float power = value;
+        float sum = ps2_fmul(coefficient(coefficients[0]), power);
+        for (int index = 1; index < 6; ++index)
+        {
+            power = ps2_fmul(power, value);
+            sum = ps2_fadd(sum, ps2_fmul(coefficient(coefficients[index]), power));
+        }
+        sum = ps2_fadd(sum, 1.0f);
+        sum = ps2_fmul(sum, sum);
+        sum = ps2_fmul(sum, sum);
+        return ps2_fdiv(1.0f, sum);
+    }
 
-        float polynomial = coefficients[5];
-        for (int index = 4; index >= 0; --index)
-            polynomial = coefficients[index] + value * polynomial;
-        polynomial = 1.0f + value * polynomial;
-        polynomial *= polynomial;
-        polynomial *= polynomial;
-        return polynomial != 0.0f ? 1.0f / polynomial : std::numeric_limits<float>::max();
+    float vuLengthSquared(const float *vector)
+    {
+        return ps2_fadd(ps2_fadd(ps2_fmul(vector[0], vector[0]), ps2_fmul(vector[1], vector[1])),
+                        ps2_fmul(vector[2], vector[2]));
+    }
+
+    float vuReciprocalRoot(float value)
+    {
+        return ps2_fdiv(1.0f, ps2_fsqrt(value));
     }
 }
 
@@ -667,114 +688,51 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
             case 0x6C: // XGKICK - send GIF packet from VU1 data memory
                 startXgkick(static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[viS])));
                 return;
+            // The elementary function unit. Its code is (bits 6-10 << 2) | (bits 0-1).
             case 0x70: // ESADD
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                queueP(x * x + y * y + z * z, 11u);
+                queueP(vuLengthSquared(m_state.vf[vfS]), 11u);
                 return;
-            }
             case 0x71: // ERSADD
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                const float sum = x * x + y * y + z * z;
-                queueP(sum != 0.0f ? 1.0f / sum : sum, 18u);
+                queueP(ps2_fdiv(1.0f, vuLengthSquared(m_state.vf[vfS])), 18u);
                 return;
-            }
             case 0x72: // ELENG
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                queueP(std::sqrt(x * x + y * y + z * z), 18u);
+                queueP(ps2_fsqrt(vuLengthSquared(m_state.vf[vfS])), 18u);
                 return;
-            }
             case 0x73: // ERLENG
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                const float len = std::sqrt(x * x + y * y + z * z);
-                queueP(len != 0.0f ? 1.0f / len : len, 24u);
+                queueP(vuReciprocalRoot(vuLengthSquared(m_state.vf[vfS])), 24u);
                 return;
-            }
             case 0x74: // EATANxy
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                queueP(x != 0.0f ? vuEatan(y / x) : 0.0f, 54u);
+                queueP(vuEatanRatio(m_state.vf[vfS][1], m_state.vf[vfS][0]), 54u);
                 return;
-            }
             case 0x75: // EATANxz
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                queueP(x != 0.0f ? vuEatan(z / x) : 0.0f, 54u);
+                queueP(vuEatanRatio(m_state.vf[vfS][2], m_state.vf[vfS][0]), 54u);
                 return;
-            }
             case 0x76: // ESUM
             {
-                float sum = 0.0f;
-                for (uint32_t component = 0; component < 4u; ++component)
-                    sum += normalizeOperand(m_state.vf[vfS][component]);
-                queueP(sum, 12u);
-                return;
-            }
-            // EFU sub-opcode = (bits 6-10 << 2) | (bits 0-1), matching PCSX2 LowerOP_T3_xx (indices 0x1C-0x1F):
-            // ESADD 70, ERSADD 71, ELENG 72, ERLENG 73, EATANxy 74, EATANxz 75, ESUM 76, (77 invalid), ESQRT 78, ERSQRT 79,
-            // ERCPR 7A, WAITP 7B, ESIN 7C, EATAN 7D, EEXP 7E.
-            case 0x79: // ERSQRT
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                float result = value;
-                if (result >= 0.0f)
-                {
-                    result = std::sqrt(result);
-                    if (result != 0.0f)
-                        result = 1.0f / result;
-                }
-                queueP(result, 18u);
+                const float *vector = m_state.vf[vfS];
+                queueP(ps2_fadd(ps2_fadd(ps2_fadd(vector[0], vector[1]), vector[2]), vector[3]), 12u);
                 return;
             }
             case 0x78: // ESQRT
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                queueP(value >= 0.0f ? std::sqrt(value) : value, 12u);
+                queueP(ps2_fsqrt(m_state.vf[vfS][(instr >> 21) & 3u]), 12u);
                 return;
-            }
-            case 0x7C: // ESIN
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                queueP(vuEsin(value), 29u);
+            case 0x79: // ERSQRT
+                queueP(vuReciprocalRoot(m_state.vf[vfS][(instr >> 21) & 3u]), 18u);
                 return;
-            }
             case 0x7A: // ERCPR
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                queueP(value != 0.0f ? 1.0f / value : value, 12u);
+                queueP(ps2_fdiv(1.0f, m_state.vf[vfS][(instr >> 21) & 3u]), 12u);
                 return;
-            }
             case 0x7B: // WAITP
                 return;
+            case 0x7C: // ESIN
+                queueP(vuEsin(m_state.vf[vfS][(instr >> 21) & 3u]), 29u);
+                return;
             case 0x7D: // EATAN
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                queueP(vuEatan(normalizeOperand(m_state.vf[vfS][component])), 54u);
+                queueP(vuEatanRatio(m_state.vf[vfS][(instr >> 21) & 3u], 1.0f), 54u);
                 return;
-            }
             case 0x7E: // EEXP
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                queueP(vuEexp(normalizeOperand(m_state.vf[vfS][component])), 44u);
+                queueP(vuEexp(m_state.vf[vfS][(instr >> 21) & 3u]), 44u);
                 return;
-            }
             default:
                 reportReservedInstruction(false, instr);
                 return;
