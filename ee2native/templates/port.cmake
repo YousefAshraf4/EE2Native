@@ -20,6 +20,7 @@ set_target_properties(${PORT_NAME} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PORT_DIR}/bin")
 # Hand-written files keep their own scope, so equal helper names never clash.
 set_source_files_properties(${PORT_SOURCES} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+set_source_files_properties("${PORT_DIR}/support/crash.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_precompile_headers(${PORT_NAME} PRIVATE
     "${PORT_RUNTIME}/include/ps2_runtime_macros.h"
     "${PORT_RUNTIME}/include/ps2_runtime.h"

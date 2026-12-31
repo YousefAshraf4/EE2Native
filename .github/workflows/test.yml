@@ -42,6 +42,9 @@ jobs:
           python ee2native.py setup
 
       - name: Make a port of the demo
+        env: # names in a crash report
+          CXXFLAGS: ${{ runner.os == 'Windows' && '/Z7' || '' }}
+          LDFLAGS: ${{ runner.os == 'Windows' && '/DEBUG' || '' }}
         run: python ee2native.py new demo/demo.elf --name Demo --make
 
       # The test computers have no graphics card, so Mesa draws in software. Players do not need this.
@@ -57,6 +60,7 @@ jobs:
         shell: bash
         env:
           PYTHONIOENCODING: utf-8
+          GALLIUM_DRIVER: llvmpipe
         run: |
           start=""
           if [ "$RUNNER_OS" = Linux ]; then start="xvfb-run -a"; fi

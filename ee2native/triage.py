@@ -10,6 +10,8 @@ _RPC = re.compile(rf"\[IOP/RPC trace:unhandled\] sid={_HEX} rpc={_HEX} pc={_HEX}
 _LBN = re.compile(rf"sceCdRead unresolved LBN {_HEX}")
 _EXCEPTION = re.compile(r"Error during program execution: (.+)|\[terminate\] std::exception: (.+)|\[ee2n\] fatal: (.+)")
 
+_CRASH = re.compile(rf"\[ee2n:crash\] (.+), game code at {_HEX}")
+
 STALL_SECONDS = 6
 
 
@@ -25,6 +27,7 @@ class Triage:
         self.beats = []                  # (pc, ra) of the last seconds
         self.running = False
         self.exit_code = None
+        self.crash = None                # (what happened, where in the game's code)
 
     def _add(self, key, kind, title, detail, fixes=(), auto=False):
         found = self.problems.get(key)
@@ -47,6 +50,9 @@ class Triage:
             return False
         if "[ee2n] running" in text:
             self.running = True
+        crash = _CRASH.search(text)
+        if crash and not self.crash:
+            self.crash = crash[1], int(crash[2], 16)
         name = self.program.describe
         match = _MISSING.search(text)
         if match:
@@ -133,8 +139,9 @@ class Triage:
                           "often gets past it.",
                 "fixes": fixes, "auto": bool(fixes), "count": 1})
         if self.exit_code not in (None, 0) and ("window",) not in self.problems:
-            where = self.program.describe(self.beats[-1][0]) if self.beats else "the start"
-            problems.append({"kind": "crash", "title": f"The port crashed (code {self.exit_code})",
+            what, where = self.crash or (f"code {self.exit_code}", self.beats[-1][0] if self.beats else 0)
+            where = self.program.describe(where) if where else "the start"
+            problems.append({"kind": "crash", "title": f"The port crashed ({what})",
                              "detail": f"Last seen in {where}. The end of the log has the details.",
                              "fixes": [], "auto": False, "count": 1})
         return {"picture": self.picture, "frames": self.frames, "running": self.running, "problems": problems}

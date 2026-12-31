@@ -1,5 +1,6 @@
 // EE2Native support code. Written by the tool on every recompile: do not edit.
 #include "ee2n.h"
+#include "crash.h"
 #include "game_overrides.h"
 #include "ps2_stubs.h"
 #include "Stubs/Pad.h"
@@ -53,6 +54,7 @@ namespace
         return list;
     }
 
+    PS2Runtime *g_runtime = nullptr;
     std::vector<Poke> g_framePokes;
     std::atomic<uint64_t> g_frames{0};
     std::atomic<int> g_picture{0}; // 0 nothing shown yet, 1 one flat colour, 2 a picture
@@ -314,6 +316,8 @@ namespace ee2n
         try
         {
             PS2Runtime runtime;
+            g_runtime = &runtime;
+            reportCrashes([]() -> uint32_t { return g_runtime->m_debugPc.load(std::memory_order_relaxed); });
             Ui ui;
             runtime.setDebugUiCallbacks(uiStart, uiDraw, uiStop, &ui);
             if (argc >= 3 && argv[2][0] != '\0')
