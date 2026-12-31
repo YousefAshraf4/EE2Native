@@ -1,0 +1,15 @@
+# Games and everything made from them stay on your PC.
+/workspace/
+*.iso
+*.bin
+*.cue
+*.chd
+*.elf
+*.ELF
+!demo/*.elf
+
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.idea/
