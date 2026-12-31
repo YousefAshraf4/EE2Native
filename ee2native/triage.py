@@ -1,0 +1,134 @@
+"""Turns the output of a running port into problems with suggested fixes."""
+import re
+
+_HEX = r"0x([0-9a-fA-F]+)"
+_BEAT = re.compile(rf"\[ee2n:beat\] pc={_HEX} ra={_HEX} frames=(\d+) picture=(\d) thread=(-?\d+) wait=(\d+)")
+_MISSING = re.compile(rf"\[guest-branch:missing-target\] kind=(\w+).*? source={_HEX} target={_HEX}.*? ra={_HEX}")
+_STUB = re.compile(rf"Unimplemented PS2 stub called\. name=(\S+) PC={_HEX}, RA={_HEX}")
+_SYSCALL = re.compile(rf"Unimplemented PS2 syscall called\. PC={_HEX}, RA={_HEX}.*Chosen={_HEX}")
+_RPC = re.compile(rf"\[IOP/RPC trace:unhandled\] sid={_HEX} rpc={_HEX} pc={_HEX}")
+_LBN = re.compile(rf"sceCdRead unresolved LBN {_HEX}")
+_EXCEPTION = re.compile(r"Error during program execution: (.+)|\[terminate\] std::exception: (.+)|\[ee2n\] fatal: (.+)")
+
+STALL_SECONDS = 6
+
+
+class Triage:
+    """Feed it lines while the port runs; ask for the report at any time."""
+
+    def __init__(self, program, stub_address=None):
+        self.program = program
+        self.stub_address = stub_address or (lambda name: None)
+        self.problems = {}
+        self.picture = 0
+        self.frames = 0
+        self.beats = []                  # (pc, ra) of the last seconds
+        self.running = False
+        self.exit_code = None
+
+    def _add(self, key, kind, title, detail, fixes=(), auto=False):
+        found = self.problems.get(key)
+        if found:
+            found["count"] += 1
+            return
+        self.problems[key] = {"kind": kind, "title": title, "detail": detail, "fixes": list(fixes), "auto": auto,
+                              "count": 1}
+
+    def line(self, text):
+        """Returns False for lines only the tool needs."""
+        beat = _BEAT.search(text)
+        if beat:
+            self.beats.append((int(beat[1], 16), int(beat[2], 16)))
+            del self.beats[:-30]
+            self.frames = int(beat[3])
+            self.picture = max(self.picture, int(beat[4]))
+            return False
+        if "[ee2n] running" in text:
+            self.running = True
+        name = self.program.describe
+        match = _MISSING.search(text)
+        if match:
+            source, target = int(match[2], 16), int(match[3], 16)
+            if self.program.in_code(target):
+                self._add(("missing", target), "missing", f"Code at 0x{target:08X} was not translated",
+                          f"{name(source)} jumps to {name(target)}, which the recompiler did not see as a place to "
+                          "enter. Adding it and recompiling fixes this.",
+                          [{"kind": "entry", "addr": target, "label": "Add this entry point"}], auto=True)
+            else:
+                caller = self.program.function_at(source)
+                self._add(("wild", source), "wild", f"Jump out of the program, to 0x{target:08X}",
+                          f"{name(source)} jumps to an address with no program code. The game may load more code from "
+                          "the disc there (an overlay, not supported yet), or an earlier problem left a bad pointer.",
+                          self._skips(caller))
+        match = _STUB.search(text)
+        if match:
+            address = self.stub_address(match[1])
+            caller = int(match[3], 16)
+            self._add(("stub", match[1]), "stub", f"{match[1]} is not supported yet",
+                      f"{name(caller)} calls the PS2 library function {match[1]}, which PS2Recomp does not implement, "
+                      "so the port stopped there. Skipping it often gets a game further.",
+                      [{"kind": "ret0", "addr": address, "label": f"Skip {match[1]} (answer 0)"},
+                       {"kind": "ret1", "addr": address, "label": "Skip it (answer 1)"}] if address else [])
+        match = _SYSCALL.search(text)
+        if match:
+            self._add(("syscall", match[3]), "syscall", f"System call 0x{match[3]} is not supported yet",
+                      f"Called near {name(int(match[2], 16))}. PS2Recomp answered 0 and went on.")
+        match = _RPC.search(text)
+        if match:
+            self._add(("rpc", match[1], match[2]), "rpc", f"No answer from sound/input processor service 0x{match[1]}",
+                      f"The game asked the PS2's second processor (service 0x{match[1]}, request {int(match[2], 16)}) "
+                      f"from {name(int(match[3], 16))}. If the port waits there, skip the function that asks.")
+        if _LBN.search(text):
+            self._add(("lbn",), "disc", "The game reads the disc directly",
+                      "This needs the disc image. Create the project from the .iso instead of a folder or program file.")
+        match = _EXCEPTION.search(text)
+        if match:
+            message = next(g for g in match.groups() if g)
+            if not message.startswith("Unimplemented PS2 stub"):
+                self._add(("exception", message[:80]), "crash", "The port stopped with an error", message)
+        return True
+
+    def _skips(self, function, extra=()):
+        fixes = list(extra)
+        if function and self.can_skip(function[0]):
+            fixes.append({"kind": "ret0", "addr": function[0],
+                          "label": f"Skip {self.program.name(function[0])}"})
+        return fixes
+
+    def can_skip(self, start):
+        """Never skip the start-up code or what it calls: that is the program itself."""
+        entry = self.program.function_at(self.program.entry)
+        return not entry or (start != entry[0] and entry[0] not in self.program.callers(start))
+
+    def stall(self):
+        """The function the port has been stuck in, when nothing has appeared on screen."""
+        recent = self.beats[-STALL_SECONDS:]
+        if len(recent) < STALL_SECONDS or self.picture == 2:
+            return None
+        places = {self.program.function_at(pc) for pc, _ in recent}
+        if len(places) != 1 or None in places:
+            return None
+        function = places.pop()
+        callers = {self.program.function_at(ra) for _, ra in recent} - {None, function}
+        return function, sorted(callers)
+
+    def report(self):
+        problems = [dict(p) for p in self.problems.values()]
+        stuck = self.stall()
+        if stuck:
+            function, callers = stuck
+            fixes = self._skips(function)
+            for caller in callers:
+                fixes = self._skips(caller, fixes)
+            problems.insert(0, {
+                "kind": "stall", "title": f"The port waits in {self.program.name(function[0])}",
+                "detail": "It has stayed in this function for several seconds with nothing on screen. It is probably "
+                          "waiting for hardware or a service that does not answer. Skipping the function that waits "
+                          "often gets past it.",
+                "fixes": fixes, "auto": bool(fixes), "count": 1})
+        if self.exit_code not in (None, 0):
+            where = self.program.describe(self.beats[-1][0]) if self.beats else "the start"
+            problems.append({"kind": "crash", "title": f"The port crashed (code {self.exit_code})",
+                             "detail": f"Last seen in {where}. The end of the log has the details.",
+                             "fixes": [], "auto": False, "count": 1})
+        return {"picture": self.picture, "frames": self.frames, "running": self.running, "problems": problems}
