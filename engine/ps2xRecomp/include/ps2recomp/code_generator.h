@@ -40,6 +40,7 @@ namespace ps2recomp
 
         using AnalysisResult = ControlFlowAnalysisResult;
 
+        bool m_emitVuFlags = false; // keep VU0's MAC and status flags; set for functions that read them
         std::string generateFunction(const Function &function, const std::vector<Instruction> &instructions, const bool &useHeaders);
         std::string generateFunctionRegistration(const std::vector<Function> &functions, const std::map<uint32_t, std::string> &stubs);
         std::string handleBranchDelaySlots(const Instruction &branchInst, const Instruction &delaySlot,

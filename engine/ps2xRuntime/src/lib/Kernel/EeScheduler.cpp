@@ -1,4 +1,5 @@
 #include "runtime/ee_scheduler.h"
+#include "SifWire.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -1281,13 +1282,13 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
     return KE_OK;
 }
 
-void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
+bool EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
 {
     assertExecutor();
     const uint32_t mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
     if (cause < 32u && (mask & (1u << cause)) == 0u)
     {
-        return;
+        return false;
     }
     const auto &handlers = dmac ? m_dmacHandlers : m_intcHandlers;
     std::vector<EeIrqHandler> matching;
@@ -1314,6 +1315,7 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
         SET_GPR_U32(&invocation.context, 31, 0u);
         queueInvocation(std::move(invocation));
     }
+    return !matching.empty();
 }
 
 void EeScheduler::setVSyncFlag(uint32_t flagAddress, uint32_t tickAddress)
@@ -1926,6 +1928,7 @@ void EeScheduler::processEvent(const EeEvent &event)
         m_vsyncFlagAddress = 0u;
         m_vsyncTickAddress = 0u;
         completeVSync(m_vsyncTick);
+        ps2_sif_wire::pump(m_rdram, &m_runtime);
         if (m_gsVSyncCallback != 0u && m_runtime.hasFunction(m_gsVSyncCallback))
         {
             GuestInvocation invocation{};

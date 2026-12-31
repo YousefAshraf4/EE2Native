@@ -16,7 +16,40 @@ namespace ps2recomp
     {
     }
 
+    namespace
+    {
+        // ADD, SUB, MUL and their accumulate forms set the MAC flags; MAX, MINI, conversions and moves do not.
+        bool setsMacFlags(const Instruction &inst)
+        {
+            if (inst.rs < COP2_CO)
+                return false;
+            const uint32_t f = inst.function & 0x3Fu;
+            if (f < 0x3Cu)
+                return f <= VU0_S1_VMSUBw || (f >= VU0_S1_VMULx && f <= VU0_S1_VMULq) || f == VU0_S1_VMULi ||
+                       (f >= VU0_S1_VADDq && f <= VU0_S1_VOPMSUB && f != VU0_S1_VMAX);
+            const uint32_t s2 = (((inst.raw >> 6) & 0x1Fu) << 2) | (inst.raw & 3u);
+            return s2 <= VU0_S2_VMSUBAw || (s2 >= VU0_S2_VMULAx && s2 <= VU0_S2_VMULAq) || s2 == VU0_S2_VMULAi ||
+                   (s2 >= VU0_S2_VADDAq && s2 <= VU0_S2_VOPMULA);
+        }
+    }
+
     std::string VuTranslator::translate(const Instruction &inst)
+    {
+        std::string code = translateOperation(inst);
+        if (m_codeGenerator.m_emitVuFlags && setsMacFlags(inst) && code.size() > 2 && code.ends_with('}'))
+        {
+            code.pop_back();
+            code += fmt::format("ps2_vu_flags(ctx, {}, res); }}", inst.vectorInfo.vectorField);
+        }
+        // VF0 and VI0 are constants. Programs do name them as targets, to throw a result away.
+        if (code.find("ctx->vu0_vf[0] = ") != std::string::npos)
+            code += " ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);";
+        if (code.find("ctx->vi[0] = ") != std::string::npos)
+            code += " ctx->vi[0] = 0;";
+        return code;
+    }
+
+    std::string VuTranslator::translateOperation(const Instruction &inst)
     {
         uint8_t format = inst.rs; // Use parsed rs field for COP2 format
         uint8_t rt = inst.rt;
@@ -28,80 +61,11 @@ namespace ps2recomp
         case COP2_QMFC2:
             return fmt::format("SET_GPR_VEC(ctx, {}, _mm_castps_si128(ctx->vu0_vf[{}]));", rt, rd);
         case COP2_CFC2:
-        {
-            // CFC2/CTC2 use the same 5-bit register field for VI0..VI15 and the VU special control registers.
-            if (rd < 16)
-            {
-                return fmt::format("SET_GPR_U32(ctx, {}, static_cast<uint32_t>(ctx->vi[{}]));", rt, rd);
-            }
-
-            switch (rd)
-            {
-            case VU0_CR_STATUS:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_status);", rt);
-            case VU0_CR_MAC:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_mac_flags);", rt);
-            case VU0_CR_CLIP:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_clip_flags & 0x00FFFFFFu);", rt);
-            case VU0_CR_R:
-                return fmt::format("SET_GPR_U32(ctx, {}, static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(ctx->vu0_r))));", rt);
-            case VU0_CR_I:
-                return fmt::format("{{ uint32_t bits; std::memcpy(&bits, &ctx->vu0_i, sizeof(bits)); SET_GPR_U32(ctx, {}, bits); }}", rt);
-            case VU0_CR_Q:
-                return fmt::format("{{ uint32_t bits; std::memcpy(&bits, &ctx->vu0_q, sizeof(bits)); SET_GPR_U32(ctx, {}, bits); }}", rt);
-            case VU0_CR_TPC:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_tpc >> 3);", rt);
-            case VU0_CR_CMSAR0:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_cmsar0);", rt);
-            case VU0_CR_FBRST:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_fbrst);", rt);
-            case VU0_CR_VPU_STAT:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_vpu_stat);", rt);
-            case VU0_CR_CMSAR1:
-                return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_cmsar1);", rt);
-            default:
-                return fmt::format("// Unimplemented CFC2 VU control register: {}", rd);
-            }
-        }
+            return fmt::format("SET_GPR_U32(ctx, {}, ps2_cfc2(ctx, {}u));", rt, rd);
         case COP2_QMTC2:
             return fmt::format("ctx->vu0_vf[{}] = _mm_castsi128_ps(GPR_VEC(ctx, {}));", rd, rt);
         case COP2_CTC2:
-        {
-            if (rd < 16)
-            {
-                if (rd == 0)
-                {
-                    return "// CTC2 write to VI0 ignored";
-                }
-                return fmt::format("ctx->vi[{}] = static_cast<uint16_t>(GPR_U32(ctx, {}));", rd, rt);
-            }
-
-            switch (rd)
-            {
-            case VU0_CR_STATUS:
-                return fmt::format("ctx->vu0_status = static_cast<uint16_t>(GPR_U32(ctx, {}) & 0xFFFFu);", rt);
-            case VU0_CR_MAC:
-            case VU0_CR_TPC:
-            case VU0_CR_VPU_STAT:
-                return fmt::format("// CTC2 write to read-only VU control register {} ignored", rd);
-            case VU0_CR_CLIP:
-                return fmt::format("ctx->vu0_clip_flags = GPR_U32(ctx, {}) & 0x00FFFFFFu;", rt);
-            case VU0_CR_R:
-                return fmt::format("ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(GPR_U32(ctx, {}))));", rt);
-            case VU0_CR_I:
-                return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_i, &tmp, sizeof(tmp)); }}", rt);
-            case VU0_CR_Q:
-                return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_q, &tmp, sizeof(tmp)); }}", rt);
-            case VU0_CR_CMSAR0:
-                return fmt::format("ctx->vu0_cmsar0 = GPR_U32(ctx, {});", rt);
-            case VU0_CR_FBRST:
-                return fmt::format("ctx->vu0_fbrst = GPR_U32(ctx, {}) & 0x00000C0Cu;", rt);
-            case VU0_CR_CMSAR1:
-                return fmt::format("ctx->vu0_cmsar1 = GPR_U32(ctx, {});", rt);
-            default:
-                return fmt::format("// Unimplemented CTC2 VU control register: {}", rd);
-            }
-        }
+            return fmt::format("ps2_ctc2(ctx, runtime, {}u, GPR_U32(ctx, {}));", rd, rt);
         case COP2_BC:
             return fmt::format("// BC2 (Condition: 0x{:X}) - Handled by branch logic", rt);
         case COP2_CO:
@@ -262,24 +226,7 @@ namespace ps2recomp
                         inst.rt, inst.rt);
                 }
                 case VU0_S2_VCLIPw:
-                {
-                    uint8_t field = inst.function & 0x3;
-                    std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
-
-                    return fmt::format(
-                        "{{ __m128 fs = ctx->vu0_vf[{}]; "
-                        "__m128 ft = _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {}); "
-                        "__m128 neg_ft = _mm_xor_ps(ft, _mm_castsi128_ps(_mm_set1_epi32(0x80000000))); "
-                        "__m128 gt = _mm_cmpgt_ps(fs, ft); "
-                        "__m128 lt = _mm_cmplt_ps(fs, neg_ft); "
-                        "uint32_t gt_mask = (uint32_t)_mm_movemask_ps(gt); "
-                        "uint32_t lt_mask = (uint32_t)_mm_movemask_ps(lt); "
-                        "uint32_t flags = ((lt_mask & 0x1) << 0) | ((gt_mask & 0x1) << 1) | "
-                        "((lt_mask & 0x2) << 1) | ((gt_mask & 0x2) << 2) | "
-                        "((lt_mask & 0x4) << 2) | ((gt_mask & 0x4) << 3); "
-                        "ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | (flags & 0x3F)) & 0xFFFFFF; }}",
-                        inst.rd, inst.rt, inst.rt, shuffle_pattern);
-                }
+                    return fmt::format("ps2_vclip(ctx, {}, {});", inst.rd, inst.rt);
                 case VU0_S2_VNOP:
                     return fmt::format("// NOP operation, no action needed for VU0");
                 case VU0_S2_VRNEXT:

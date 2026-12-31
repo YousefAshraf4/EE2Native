@@ -275,6 +275,9 @@ namespace ps2recomp
         const std::vector<Instruction> &instructions,
         const bool &useHeaders)
     {
+        // Every VU0 calculation sets flags, but few programs look at them, so only those pay for it.
+        m_emitVuFlags = std::any_of(instructions.begin(), instructions.end(), [](const Instruction &inst)
+                                    { return inst.opcode == OPCODE_COP2 && inst.rs == COP2_CFC2 && (inst.rd == 16 || inst.rd == 17); });
         FunctionEmitter emitter(*this);
         return emitter.emit(function, instructions, useHeaders);
     }

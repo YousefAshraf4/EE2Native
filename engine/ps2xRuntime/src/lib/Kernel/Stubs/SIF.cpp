@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "SIF.h"
+#include "../SifWire.h"
 #include "../Syscalls/RPC.h"
 #include "../../ps2_iop_transport.h"
 #include "runtime/ps2_address.h"
@@ -222,6 +223,7 @@ namespace ps2_stubs
 
     void resetSifState()
     {
+        ps2_sif_wire::reset();
         std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
         seedDefaultSifRegsLocked();
     }
@@ -491,6 +493,7 @@ namespace ps2_stubs
                 std::cerr.flags(flags);
             });
         }
+        (void)ps2_sif_wire::readRegister(reg, value);
         setReturnU32(ctx, value);
     }
 
@@ -629,9 +632,8 @@ namespace ps2_stubs
 
     void sceSifSetDChain(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        (void)rdram;
-        (void)runtime;
         setReturnS32(ctx, 0);
+        ps2_sif_wire::channelReady(rdram, runtime);
     }
 
     void sceSifSetDma(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -698,7 +700,8 @@ namespace ps2_stubs
                 ok = false;
                 break;
             }
-            if (!runtime || !canAccessEeRange(rdram, xfer.src, sizeBytes) || !runtime->isIopMemoryRange(xfer.dest, sizeBytes))
+            if (!runtime || !canAccessEeRange(rdram, xfer.src, sizeBytes) ||
+                (!ps2_sif_wire::ownsAddress(xfer.dest) && !runtime->isIopMemoryRange(xfer.dest, sizeBytes)))
             {
                 ok = false;
                 break;
@@ -712,6 +715,11 @@ namespace ps2_stubs
             for (uint32_t i = 0; i < pendingCount; ++i)
             {
                 const Ps2SifDmaTransfer &xfer = pending[i];
+                if (ps2_sif_wire::ownsAddress(xfer.dest))
+                {
+                    ps2_sif_wire::receive(rdram, ctx, runtime, xfer.src, xfer.dest, static_cast<uint32_t>(xfer.size));
+                    continue;
+                }
                 if (runtime)
                 {
                     PS2IopTransport::notifyTransfer(runtime, rdram, {
@@ -758,7 +766,10 @@ namespace ps2_stubs
             return;
         }
 
-        ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 5u);
+        if (ps2_sif_wire::active())
+            ps2_sif_wire::pump(rdram, runtime); // the handler expects a packet with every interrupt
+        else
+            ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 5u);
 
         setReturnS32(ctx, static_cast<int32_t>(allocateSifDmaTransferId()));
     }

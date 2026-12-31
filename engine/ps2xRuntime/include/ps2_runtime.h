@@ -364,6 +364,8 @@ public:
 
     void executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint32_t address);
     void vu0StartMicroProgram(uint8_t *rdram, R5900Context *ctx, uint32_t address);
+    void vu1StartMicroProgram(uint32_t address);
+    void runVu1(uint32_t startPC, uint32_t top, uint32_t itop, bool resume);
 
 public:
     void handleSyscall(uint8_t *rdram, R5900Context *ctx);

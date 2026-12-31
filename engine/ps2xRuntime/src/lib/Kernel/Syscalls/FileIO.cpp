@@ -184,6 +184,13 @@ namespace ps2_syscalls
         }
 
         const int64_t writeResult = runtime->vfs().write(ps2Fd, hostBuf, size);
+        if (writeResult < 0 && (ps2Fd == 1 || ps2Fd == 2)) // the console
+        {
+            std::fwrite(hostBuf, 1u, size, stdout);
+            std::fflush(stdout);
+            setReturnS32(ctx, static_cast<int32_t>(size));
+            return;
+        }
         if (writeResult < 0)
         {
             setReturnS32(ctx, -1);

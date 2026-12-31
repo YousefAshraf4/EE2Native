@@ -1,0 +1,79 @@
+# Makes a port of the demo program on a clean Windows and Linux computer, runs it and looks at the picture.
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  port:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install what the guide lists (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev xvfb libgl1-mesa-dri
+
+      - name: Check the tool's Python code
+        run: python -m compileall -q ee2native ee2native.py
+
+      - name: Setup
+        run: |
+          python ee2native.py doctor
+          python ee2native.py setup
+
+      - name: Make a port of the demo
+        run: python ee2native.py new demo/demo.elf --name Demo --make
+
+      # The test computers have no graphics card, so Mesa draws in software. Players do not need this.
+      - name: Software graphics (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z" -OutFile mesa.7z
+          7z x mesa.7z -omesa x64/opengl32.dll x64/libgallium_wgl.dll | Out-Null
+          Copy-Item mesa/x64/*.dll workspace/projects/demo/port/bin/
+
+      - name: Run the port
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          start=""
+          if [ "$RUNNER_OS" = Linux ]; then start="xvfb-run -a"; fi
+          $start python ee2native.py run demo --seconds 20 2>&1 | tee run.log
+          grep -q "hello from the PlayStation 2 side" run.log || { echo "::error::The demo printed nothing."; exit 1; }
+          grep -q "Result: a picture appeared, 0 problem" run.log || { echo "::error::$(grep Result: run.log)"; exit 1; }
+          echo "::notice::$RUNNER_OS: $(grep Result: run.log)"
+
+      - name: Pack the port
+        run: python ee2native.py export demo
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-${{ runner.os }}
+          path: |
+            workspace/projects/demo/cache/screen.png
+            workspace/projects/demo/export/*.zip
+            run.log
+          if-no-files-found: ignore

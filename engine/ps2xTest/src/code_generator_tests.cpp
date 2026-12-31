@@ -1,5 +1,6 @@
 #include "MiniTest.h"
 #include "ps2recomp/code_generator.h"
+#include "ps2recomp/r5900_decoder.h"
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/ps2_recompiler.h"
 #include "ps2recomp/types.h"
@@ -1088,7 +1089,7 @@ void register_code_generator_tests()
 
                 t.IsTrue(cfc2Code.find("SET_GPR_U32(ctx, 2") != std::string::npos, "CFC2 should write to rt");
 
-                t.IsTrue(cfc2Code.find("ctx->vi[11]") != std::string::npos, "CFC2 VI11 should read VI11");
+                t.IsTrue(cfc2Code.find("ps2_cfc2(ctx, 11u)") != std::string::npos, "CFC2 VI11 should read VI11");
 
                 t.IsTrue(cfc2Code.find("vu0_cmsar1") == std::string::npos, "CFC2 VI11 must not read CMSAR1");
 
@@ -1103,8 +1104,7 @@ void register_code_generator_tests()
                 std::string ctc2Code = gen.translateInstruction(ctc2);
                 printGeneratedCode("VU CFC2/CTC2 access VI registers directly (CTC2)", ctc2Code);
 
-                t.IsTrue(ctc2Code.find("ctx->vi[4]") != std::string::npos, "CTC2 VI4 should write VI4");
-                t.IsTrue(ctc2Code.find("static_cast<uint16_t>(GPR_U32(ctx, 3))") != std::string::npos, "CTC2 VI4 should store the low 16 bits");
+                t.IsTrue(ctc2Code.find("ps2_ctc2(ctx, runtime, 4u, GPR_U32(ctx, 3))") != std::string::npos, "CTC2 should write rt to VI4");
                 t.IsTrue(ctc2Code.find("vu0_i") == std::string::npos, "CTC2 VI4 must not write the I register");
                 t.IsTrue(ctc2Code.find("Unimplemented") == std::string::npos, "CTC2 VI4 should be implemented");
         });
@@ -1123,7 +1123,7 @@ void register_code_generator_tests()
                 printGeneratedCode("VU special control registers use hardware indices (STATUS)", cfc2Code);
 
                 t.IsTrue(cfc2Code.find("SET_GPR_U32(ctx, 2") != std::string::npos,"CFC2 should write to rt");
-                t.IsTrue(cfc2Code.find("ctx->vu0_status") != std::string::npos, "CFC2 STATUS should read vu0_status");
+                t.IsTrue(cfc2Code.find("ps2_cfc2(ctx, 16u)") != std::string::npos, "CFC2 STATUS should read vu0_status");
                 t.IsTrue(cfc2Code.find("Unimplemented") == std::string::npos,"CFC2 STATUS should be implemented");
 
                 Instruction ctc2{};
@@ -1135,7 +1135,7 @@ void register_code_generator_tests()
                 std::string ctc2Code = gen.translateInstruction(ctc2);
                 printGeneratedCode("VU special control registers use hardware indices (FBRST)", ctc2Code);
 
-                t.IsTrue(ctc2Code.find("ctx->vu0_fbrst") != std::string::npos, "CTC2 register 28 should write FBRST");
+                t.IsTrue(ctc2Code.find("ps2_ctc2(ctx, runtime, 28u,") != std::string::npos, "CTC2 register 28 should write FBRST");
                 t.IsTrue(ctc2Code.find("vu0_itop") == std::string::npos, "CTC2 register 28 must not write ITOP");
                 t.IsTrue(ctc2Code.find("Unimplemented") == std::string::npos, "CTC2 FBRST should be implemented");
         });
@@ -1648,7 +1648,7 @@ void register_code_generator_tests()
             std::string out = gen.translateInstruction(inst);
 
             t.IsTrue(out.find("ctx->vi[14]") != std::string::npos, "S2 VLQI base VI should come from rd");
-            t.IsTrue(out.find("ctx->vu0_vf[6]") != std::string::npos, "S2 VLQI destination VF should come from rt");
+            t.IsTrue(out.find("getVU0Data(), 6, 15, ctx->vi[14])") != std::string::npos, "S2 VLQI loads VF rt from VU0 memory");
             t.IsTrue(out.find("ctx->vi[20]") == std::string::npos, "S2 VLQI must not use rs(format) as VI index");
         });
 
@@ -2352,33 +2352,47 @@ void register_code_generator_tests()
                      "jalr fallback should not dispatch directly to tail-jump delay slot");
         });
 
-        tc.Run("VU random helpers emit line comments on separate lines", [](TestCase &t) {
+        tc.Run("VU0 stores take the data from fs and the address from it", [](TestCase &t) {
             CodeGenerator gen({}, {});
-
             Instruction inst{};
             inst.rd = 7;
-            inst.vectorInfo.fsf = 2;
+            inst.rt = 3;
+            inst.vectorInfo.vectorField = 0xF;
+            t.IsTrue(gen.translateVU_VSQI(inst).find("getVU0Data(), 7, 15, ctx->vi[3])") != std::string::npos, "VSQI operands");
+            t.IsTrue(gen.translateVU_VSQD(inst).find("getVU0Data(), 7, 15, ctx->vi[3])") != std::string::npos, "VSQD operands");
+            t.IsTrue(gen.translateVU_VISWR(inst).find("getVU0Data(), 3, 15, ctx->vi[7])") != std::string::npos, "VISWR operands");
+        });
 
-            std::string vrnext = gen.translateVU_VRNEXT(inst);
-            printGeneratedCode("VU random helpers emit line comments on separate lines - VRNEXT", vrnext);
-            t.IsTrue(vrnext.find("// Simple LFSR-based random number generation (PS2-like behavior)\n"
-                                 "    uint32_t feedback") != std::string::npos,
-                     "VRNEXT should place the generated line comment on its own line");
+        tc.Run("VU0 constant registers survive being a target", [](TestCase &t) {
+            CodeGenerator gen({}, {});
+            Instruction inst{};
+            inst.opcode = OPCODE_COP2;
+            inst.rs = COP2_QMTC2;
+            inst.rt = 5;
+            inst.rd = 0;
+            t.IsTrue(gen.translateInstruction(inst).find("ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);") != std::string::npos,
+                     "VF0 is restored after a write");
+        });
 
-            std::string vrinit = gen.translateVU_VRINIT(inst);
-            printGeneratedCode("VU random helpers emit line comments on separate lines - VRINIT", vrinit);
-            t.IsTrue(vrinit.find("// PS2 uses a specific LFSR initialization pattern\n"
-                                 "    if (seed == 0) seed = 1;") != std::string::npos,
-                     "VRINIT should place the generated line comment on its own line");
-
-            std::string vrxor = gen.translateVU_VRXOR(inst);
-            printGeneratedCode("VU random helpers emit line comments on separate lines - VRXOR", vrxor);
-            t.IsTrue(vrxor.find("// XOR the current random value with the data from the VU vector register\n"
-                                "    __m128i xored") != std::string::npos,
-                     "VRXOR should keep the XOR comment on its own line");
-            t.IsTrue(vrxor.find("// Apply a simple mixing function similar to PS2's LFSR\n"
-                                "    __m128i mixed") != std::string::npos,
-                     "VRXOR should keep the LFSR comment on its own line");
+        tc.Run("VU0 flags are kept only in functions that read them", [](TestCase &t) {
+            Function func;
+            func.name = "flags";
+            func.start = 0xA000;
+            func.end = 0xA010;
+            func.isRecompiled = true;
+            const auto cop2 = [](uint32_t address, uint32_t raw)
+            {
+                R5900Decoder decoder;
+                return decoder.decodeInstruction(address, raw);
+            };
+            const Instruction add = cop2(0xA000, 0x4BE31068);     // vadd.xyzw vf1, vf2, vf3
+            const Instruction readMac = cop2(0xA004, 0x48428800); // cfc2 v0, vi17
+            const Instruction leave = cop2(0xA008, 0x03E00008), nop = cop2(0xA00C, 0u);
+            CodeGenerator gen({}, {});
+            t.IsTrue(gen.generateFunction(func, {add, readMac, leave, nop}, false).find("ps2_vu_flags(ctx, 15, res)") != std::string::npos,
+                     "a function that reads the MAC flags keeps them");
+            t.IsTrue(gen.generateFunction(func, {add, nop, leave, nop}, false).find("ps2_vu_flags") == std::string::npos,
+                     "other functions do not pay for them");
         });
 
         tc.Run("resolveStubTarget allows leading underscore alias", [](TestCase &t) {

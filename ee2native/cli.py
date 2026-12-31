@@ -12,6 +12,9 @@ def _address(text):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):                   # Windows consoles lack some characters
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace", line_buffering=True)
     parser = argparse.ArgumentParser(prog="ee2native", description="Reverse engineer, decompile and recompile PS2 "
                                      "programs into native PC ports. Start with `setup`, then `new <disc image> --make`.")
     parser.add_argument("--version", action="version", version=f"EE2Native {__version__}")
