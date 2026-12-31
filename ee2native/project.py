@@ -20,6 +20,12 @@ TEMPLATES = Path(__file__).resolve().parent / "templates"
 HOOK = re.compile(r"^\s*EE2N_HOOK\s*\(\s*0x([0-9a-fA-F]+)", re.M)
 REPLACE = re.compile(r"^\s*EE2N_REPLACE\s*\(\s*0x([0-9a-fA-F]+)\s*,\s*(\w+)", re.M)
 FIX_KINDS = ("ret0", "ret1", "reta0", "bind", "entry")
+# Programs built with the free PS2 SDK carry one of these names. Their library code works as it is, so only the
+# plain memory and text functions are swapped for the computer's own, which are faster.
+_HOMEBREW = ("_ps2sdk_", "fioInit", "__fio", "SifLoadFileInit")
+_SWAPPED = {"memcpy", "memset", "memmove", "memcmp", "memchr", "strlen", "strcmp", "strncmp", "strcpy", "strncpy",
+            "strchr"}
+ANALYSIS = 2                           # raise it when `analyze` finds something new, and projects are analysed again
 _programs = {}
 _programs_lock = threading.RLock()
 
@@ -31,6 +37,13 @@ def slugify(name):
 def cxx_name(text, fallback="fn"):
     name = re.sub(r"\W", "_", text)
     return name if name and not name[0].isdigit() else f"{fallback}_{name}"
+
+
+def _keep_own_library(config):
+    """The recompiler's settings, with fewer of the program's functions replaced by built-in ones."""
+    config = re.sub(r'^\s*"([^"@\s]+)@0x[0-9A-Fa-f]+",?[ \t]*\r?\n',
+                    lambda line: line[0] if line[1] in _SWAPPED else "", config, flags=re.M)
+    return re.sub(r"(?m)^patch_cache = .*$", lambda line: line[0] + "\nstub_known_names = false", config)
 
 
 def write_if_changed(path, text):
@@ -226,14 +239,17 @@ class Project:
             known.setdefault(int(addr, 16), name)
         for addr, name in self.data.get("map", {}).items():
             known[int(addr, 16)] = name[0]
-        job.say("Finding functions, text and references")
         elf = Elf(self.elf_path)
+        if any(symbol["name"].startswith(_HOMEBREW) for symbol in elf.symbols):
+            config.write_text(_keep_own_library(text), encoding="utf-8")
+        job.say("Finding functions, text and references")
         result = analysis.analyze(elf, known, job.log)
         self.cache.mkdir(exist_ok=True)
         (self.cache / "analysis.json").write_text(json.dumps(result), encoding="utf-8")
         with _programs_lock:
             _programs.pop(self.slug, None)
         self.data["functions"] = len(result["functions"])
+        self.data["analysis"] = ANALYSIS
         self.data["candidates"] = self._other_programs()
         self.save()
         named = sum(1 for f in result["functions"] if not f[2].startswith("sub_"))
@@ -547,7 +563,8 @@ class Project:
 
     def make(self, job):
         """From whatever state the project is in to a built program."""
-        if not (self.cache / "analysis.json").is_file() or not (self.port / "engine.toml").is_file():
+        if (self.data.get("analysis") != ANALYSIS or not (self.cache / "analysis.json").is_file()
+                or not (self.port / "engine.toml").is_file()):
             self.analyze(job)
         self.recompile(job)
         self.build(job)

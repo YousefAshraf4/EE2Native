@@ -113,7 +113,10 @@ namespace ps2_sif_wire
             R5900Context scratch = *ctx;
             int reg = 4;
             for (const uint32_t argument : arguments)
-                SET_GPR_U32(&scratch, reg++, argument);
+            {
+                SET_GPR_U32(&scratch, reg, argument); // a macro that uses its arguments more than once
+                ++reg;
+            }
             function(rdram, &scratch, runtime);
             return getRegU32(&scratch, 2);
         }
@@ -183,6 +186,31 @@ namespace ps2_sif_wire
             }
         }
 
+        uint32_t heapCall(uint32_t function, uint8_t *rdram, const R5900Context *ctx, PS2Runtime *runtime, uint32_t a)
+        {
+            if (function == 1u)
+                return runtime->allocateIopMemory(word(rdram, a), 64u);
+            if (function == 2u)
+                return runtime->freeIopMemory(word(rdram, a)) ? 0u : static_cast<uint32_t>(-1);
+            if (function != 3u) // {address, path}: load a file there
+                return static_cast<uint32_t>(-1);
+            const int32_t file = static_cast<int32_t>(
+                callSyscall(ps2_syscalls::fioOpen, rdram, ctx, runtime, {a + 4u, PS2_FIO_O_RDONLY}));
+            if (file < 0)
+                return static_cast<uint32_t>(-1);
+            std::vector<uint8_t> block(0x10000u);
+            uint32_t to = word(rdram, a);
+            int64_t count = 0;
+            bool stored = true;
+            while (stored && (count = runtime->vfs().read(file, block.data(), block.size())) > 0)
+            {
+                stored = runtime->writeIopMemory(to, block.data(), static_cast<size_t>(count));
+                to += static_cast<uint32_t>(count);
+            }
+            runtime->vfs().close(file);
+            return stored && count == 0 ? 0u : static_cast<uint32_t>(-1);
+        }
+
         bool builtIn(uint32_t sid)
         {
             return sid == kFileIo || sid == kIopHeap || sid == kLoadFile;
@@ -221,10 +249,8 @@ namespace ps2_sif_wire
                 result[0] = data ? fileCall(function, rdram, ctx, runtime, data) : 0u;
             else if (sid == kLoadFile && data)
                 loadModule(function, rdram, runtime, data, result);
-            else if (sid == kIopHeap && data && function == 1u)
-                result[0] = runtime->allocateIopMemory(word(rdram, data), 64u);
-            else if (sid == kIopHeap && data && function == 2u)
-                result[0] = runtime->freeIopMemory(word(rdram, data)) ? 0u : static_cast<uint32_t>(-1);
+            else if (sid == kIopHeap)
+                result[0] = data ? heapCall(function, rdram, ctx, runtime, data) : 0u;
             else
             {
                 ps2x::iop::RpcRequest request{};

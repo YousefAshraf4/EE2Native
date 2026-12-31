@@ -80,6 +80,10 @@ class Triage:
             self._add(("rpc", match[1], match[2]), "rpc", f"No answer from sound/input processor service 0x{match[1]}",
                       f"The game asked the PS2's second processor (service 0x{match[1]}, request {int(match[2], 16)}) "
                       f"from {name(int(match[3], 16))}. If the port waits there, skip the function that asks.")
+        if "could not open a window with OpenGL" in text:
+            self._add(("window",), "window", "This computer could not open a window with OpenGL 3.3",
+                      "The port needs a screen and a graphics driver with OpenGL 3.3. Install the driver from the "
+                      "maker of the graphics card. Over Remote Desktop, start the port on the computer itself.")
         if _LBN.search(text):
             self._add(("lbn",), "disc", "The game reads the disc directly",
                       "This needs the disc image. Create the project from the .iso instead of a folder or program file.")
@@ -128,7 +132,7 @@ class Triage:
                           "waiting for hardware or a service that does not answer. Skipping the function that waits "
                           "often gets past it.",
                 "fixes": fixes, "auto": bool(fixes), "count": 1})
-        if self.exit_code not in (None, 0):
+        if self.exit_code not in (None, 0) and ("window",) not in self.problems:
             where = self.program.describe(self.beats[-1][0]) if self.beats else "the start"
             problems.append({"kind": "crash", "title": f"The port crashed (code {self.exit_code})",
                              "detail": f"Last seen in {where}. The end of the log has the details.",

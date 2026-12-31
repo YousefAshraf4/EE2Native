@@ -50,7 +50,7 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z" -OutFile mesa.7z
-          7z x mesa.7z -omesa x64/opengl32.dll x64/libgallium_wgl.dll | Out-Null
+          7z x mesa.7z -omesa x64/opengl32.dll x64/libgallium_wgl.dll x64/libglapi.dll | Out-Null
           Copy-Item mesa/x64/*.dll workspace/projects/demo/port/bin/
 
       - name: Run the port
@@ -65,8 +65,29 @@ jobs:
           grep -q "Result: a picture appeared, 0 problem" run.log || { echo "::error::$(grep Result: run.log)"; exit 1; }
           echo "::notice::$RUNNER_OS: $(grep Result: run.log)"
 
-      - name: Pack the port
-        run: python ee2native.py export demo
+      - name: Read, change and pack the port
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -x
+          python ee2native.py list
+          python ee2native.py functions demo draw_ | grep -q draw_clear
+          python ee2native.py strings demo hello | grep -q "used by main"
+          python ee2native.py callers demo draw_clear | grep -q main
+          python ee2native.py asm demo main | grep -q jal
+          python ee2native.py c demo main | grep -q draw_clear
+          python ee2native.py hook demo main
+          python ee2native.py make demo
+          python ee2native.py export demo
+
+      - name: The engine's own tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S engine -B enginetests -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_STUDIO=OFF
+          cmake --build enginetests --target ps2x_tests
+          cd enginetests/ps2xTest && ./ps2x_tests > ../../enginetests.log || { grep -a Failed ../../enginetests.log; exit 1; }
+          tail -3 ../../enginetests.log
 
       - uses: actions/upload-artifact@v4
         if: always()

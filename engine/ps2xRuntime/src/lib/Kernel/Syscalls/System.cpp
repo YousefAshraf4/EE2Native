@@ -491,22 +491,9 @@ namespace ps2_syscalls
                                        : 0u;
         if (stack == 0xFFFFFFFFu)
         {
-            if (stackSizeSigned > 0)
-            {
-                const uint32_t requestedSize = static_cast<uint32_t>(stackSizeSigned);
-                if (requestedSize < PS2_RAM_SIZE)
-                {
-                    sp = PS2_RAM_SIZE - requestedSize;
-                }
-                else
-                {
-                    sp = PS2_RAM_SIZE;
-                }
-            }
-            else
-            {
-                sp = PS2_RAM_SIZE;
-            }
+            // "At the top of memory": the kernel keeps the thread's registers there and starts below them.
+            constexpr uint32_t kThreadContextSize = 0x2A0u;
+            sp = PS2_RAM_SIZE - kThreadContextSize;
         }
         else if (stack != 0u)
         {
@@ -523,7 +510,7 @@ namespace ps2_syscalls
         sp &= ~0xFu;
         if (stack == 0xFFFFFFFFu)
         {
-            initialStack = sp;
+            initialStack = PS2_RAM_SIZE - (stackSize < PS2_RAM_SIZE ? stackSize : 0u);
         }
         else if (stack != 0u)
         {

@@ -1,14 +1,11 @@
 """Command line: every step of a port is one command."""
 import argparse
+import errno
 import os
 import sys
 
 from . import __version__, engine
 from .jobs import JobError, run_here
-
-
-def _address(text):
-    return int(text, 16)
 
 
 def main(argv=None):
@@ -26,7 +23,7 @@ def main(argv=None):
             sub.add_argument(*names, **options)
         return sub
     project = (("project",), {"help": "project name, as `list` shows it"})
-    address = (("address",), {"type": _address, "help": "hexadecimal address"})
+    address = (("address",), {"help": "function name or hexadecimal address"})
 
     command("setup", "build the engine and install the decompiler")
     command("doctor", "show what this computer has and what is missing")
@@ -66,7 +63,10 @@ def main(argv=None):
         return _run(options)
     except JobError as error:
         sys.exit(f"ERROR: {error}")
-    except BrokenPipeError:                                   # the reader, such as `head`, has seen enough
+    except OSError as error:
+        if not isinstance(error, BrokenPipeError) and (os.name != "nt" or error.errno != errno.EINVAL):
+            raise
+        # The reader, such as `head`, has seen enough. Windows calls that an invalid argument.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
 
@@ -99,6 +99,10 @@ def _run(o):
         return 0
 
     p = Project(o.project)
+    if "address" in o:
+        text, o.address = o.address, p.program().address(o.address)
+        if o.address is None:
+            raise JobError(f"There is no function called {text}. `functions {o.project}` lists them.")
     jobs = {"make": p.make, "decompile": p.decompile_all,
             "run": lambda job: p.run(job, o.seconds, o.autoplay),
             "autofix": lambda job: p.autofix(job, o.rounds, o.seconds),

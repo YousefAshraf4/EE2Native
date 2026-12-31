@@ -213,6 +213,16 @@ class Program:
     def name(self, addr):
         return self.renames.get(addr) or self.base_names.get(addr) or f"sub_{addr:08X}"
 
+    def address(self, text):
+        """The address someone means by a function name or a hexadecimal number; None when it is neither."""
+        for start in self.starts:
+            if self.name(start) == text:
+                return start
+        try:
+            return int(text, 16)
+        except ValueError:
+            return None
+
     def function_at(self, addr):
         """(start, end) of the function that holds this address."""
         index = bisect.bisect_right(self.starts, addr) - 1

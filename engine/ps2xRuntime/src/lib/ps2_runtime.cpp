@@ -785,6 +785,11 @@ bool PS2Runtime::initialize(const char *title)
 #else
         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+        if (!IsWindowReady())
+        {
+            std::cerr << "This computer could not open a window with OpenGL 3.3" << std::endl;
+            return false;
+        }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
