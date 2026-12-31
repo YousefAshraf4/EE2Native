@@ -1,4 +1,4 @@
-"""Installs and builds what EE2Native stands on: PS2Recomp, the m2c decompiler and rabbitizer."""
+"""Builds the recompilation engine in ../engine and installs the m2c decompiler and rabbitizer."""
 import os
 import re
 import shutil
@@ -11,12 +11,11 @@ from .jobs import JobError
 ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("EE2N_HOME") or ROOT.parent / "workspace").resolve()
 
-# Versions EE2Native was tested with. `setup --latest` follows PS2Recomp's main branch instead.
-PS2RECOMP = ("https://github.com/ran-j/PS2Recomp.git", "d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9")
+# Versions EE2Native was tested with.
 M2C = ("https://github.com/matt-kempster/m2c.git", "c632946b8cfbe8fce442b522dba92dfa72f1f317")
 RABBITIZER = "rabbitizer==1.16.2"
 
-ENGINE = HOME / "engine"
+ENGINE = ROOT.parent / "engine"
 M2C_DIR = HOME / "m2c"
 PYLIB = HOME / "pylib"
 DEPS = HOME / "deps"
@@ -101,7 +100,8 @@ def check():
         items.append({"key": key, "name": name, "ok": bool(ok), "required": required, "why": why, "hint": hint})
 
     windows, mac = os.name == "nt", sys.platform == "darwin"
-    add("git", "Git", shutil.which("git"), "Downloads the engine.", hint="winget install Git.Git" if windows else "")
+    add("git", "Git", shutil.which("git"), "Downloads the decompiler and the libraries the engine uses.",
+        hint="winget install Git.Git" if windows else "")
     cmake = _version(["cmake", "--version"])
     add("cmake", "CMake 3.21 or newer", cmake and cmake >= (3, 21), "Builds the engine and your ports.",
         hint="winget install Kitware.CMake" if windows else "")
@@ -157,14 +157,13 @@ def _fetch(job, url, commit, folder, name):
     if (folder / ".git").is_dir():
         have = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True,
                               check=False).stdout.strip()
-        if commit != "latest" and have == commit:
+        if have == commit:
             job.log(f"{name} is already here.")
             return
     else:
         folder.mkdir(parents=True, exist_ok=True)
         job.run(["git", "init", "--quiet", folder], fail=f"Git could not prepare {folder}.")
-    target = "HEAD" if commit == "latest" else commit
-    job.run(["git", "-C", folder, "fetch", "--depth", "1", url, target],
+    job.run(["git", "-C", folder, "fetch", "--depth", "1", url, commit],
             fail=f"Could not download {name}. Check the internet connection and try again.")
     job.run(["git", "-C", folder, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"],
             fail=f"{name} could not be updated: files in {folder} were changed by hand.")
@@ -194,13 +193,15 @@ def cmake_configure(job, source, build, options, fail):
     job.run(["cmake", "-S", source, "-B", build, *options], fail=fail)
 
 
-def setup(job, latest=False):
+def setup(job):
     job.say("Checking this computer")
     missing = [i for i in check() if i["required"] and not i["ok"]]
     if missing:
         for item in missing:
             job.log(f"Missing: {item['name']}. {item['hint']}")
         raise JobError("Install these first: " + ", ".join(i["name"] for i in missing) + ".")
+    if not (ENGINE / "CMakeLists.txt").is_file():
+        raise JobError(f"The engine folder is missing ({ENGINE}). Download EE2Native again.")
     HOME.mkdir(parents=True, exist_ok=True)
 
     job.say("Installing the disassembler")
@@ -221,8 +222,6 @@ def setup(job, latest=False):
 
     job.say("Downloading the decompiler (m2c)")
     _fetch(job, *M2C, M2C_DIR, "m2c")
-    job.say("Downloading the recompiler (PS2Recomp)")
-    _fetch(job, PS2RECOMP[0], "latest" if latest else PS2RECOMP[1], ENGINE, "PS2Recomp")
 
     job.say("Building the recompiler (a few minutes the first time)")
     cmake_configure(job, ENGINE, TOOLS_BUILD, [*cmake_options(), "-DPS2X_BUILD_RUNTIME=OFF"],

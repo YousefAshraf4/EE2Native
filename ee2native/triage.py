@@ -43,6 +43,8 @@ class Triage:
             self.frames = int(beat[3])
             self.picture = max(self.picture, int(beat[4]))
             return False
+        if "INFO: FILEIO:" in text or not text:               # the picture the tool takes every second
+            return False
         if "[ee2n] running" in text:
             self.running = True
         name = self.program.describe
@@ -65,14 +67,14 @@ class Triage:
             address = self.stub_address(match[1])
             caller = int(match[3], 16)
             self._add(("stub", match[1]), "stub", f"{match[1]} is not supported yet",
-                      f"{name(caller)} calls the PS2 library function {match[1]}, which PS2Recomp does not implement, "
+                      f"{name(caller)} calls the PS2 library function {match[1]}, which the engine does not have, "
                       "so the port stopped there. Skipping it often gets a game further.",
                       [{"kind": "ret0", "addr": address, "label": f"Skip {match[1]} (answer 0)"},
                        {"kind": "ret1", "addr": address, "label": "Skip it (answer 1)"}] if address else [])
         match = _SYSCALL.search(text)
         if match:
             self._add(("syscall", match[3]), "syscall", f"System call 0x{match[3]} is not supported yet",
-                      f"Called near {name(int(match[2], 16))}. PS2Recomp answered 0 and went on.")
+                      f"Called near {name(int(match[2], 16))}. The engine answered 0 and went on.")
         match = _RPC.search(text)
         if match:
             self._add(("rpc", match[1], match[2]), "rpc", f"No answer from sound/input processor service 0x{match[1]}",

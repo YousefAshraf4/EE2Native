@@ -1,5 +1,6 @@
-"""Command line: `python ee2native.py` opens the app, other commands do one step."""
+"""Command line: every step of a port is one command."""
 import argparse
+import os
 import sys
 
 from . import __version__, engine
@@ -12,7 +13,7 @@ def _address(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="ee2native", description="Reverse engineer, decompile and recompile PS2 "
-                                     "programs into native PC ports. Without a command, the app opens in your browser.")
+                                     "programs into native PC ports. Start with `setup`, then `new <disc image> --make`.")
     parser.add_argument("--version", action="version", version=f"EE2Native {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="command")
 
@@ -24,11 +25,7 @@ def main(argv=None):
     project = (("project",), {"help": "project name, as `list` shows it"})
     address = (("address",), {"type": _address, "help": "hexadecimal address"})
 
-    command("app", "open the app (the default)",
-            (("--port",), {"type": int, "default": 0, "help": "port number (default: any free one)"}),
-            (("--no-browser",), {"action": "store_true", "help": "only print the address"}))
-    command("setup", "download and build the engine",
-            (("--latest",), {"action": "store_true", "help": "newest PS2Recomp instead of the tested version"}))
+    command("setup", "build the engine and install the decompiler")
     command("doctor", "show what this computer has and what is missing")
     command("list", "list projects")
     command("new", "create a project from a disc image, a folder or a program file",
@@ -42,6 +39,11 @@ def main(argv=None):
     command("functions", "list functions", project, (("search",), {"nargs": "?", "default": ""}))
     command("asm", "show the assembly of a function", project, address)
     command("c", "show the decompiled C of a function", project, address)
+    command("callers", "show what calls a function or uses an address", project, address)
+    command("strings", "list the text in the program and where it is used", project,
+            (("search",), {"nargs": "?", "default": ""}))
+    command("rename", "give a function a name of your own", project, address,
+            (("name",), {"help": "new name; an empty one (\"\") brings the old name back"}))
     command("decompile", "write C and assembly for every function to files", project)
     command("replace", "create a C++ file that takes over a function", project, address)
     command("hook", "create a C++ file that runs before an instruction", project, address)
@@ -54,17 +56,20 @@ def main(argv=None):
             (("--with-disc",), {"action": "store_true", "help": "include your disc files, for your own use"}))
     options = parser.parse_args(argv)
 
+    if not options.command:
+        parser.print_help()
+        return 0
     try:
         return _run(options)
     except JobError as error:
         sys.exit(f"ERROR: {error}")
+    except BrokenPipeError:                                   # the reader, such as `head`, has seen enough
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
 
 
 def _run(o):
     from .project import Project, list_projects
-    if o.command in (None, "app"):
-        from .server import serve
-        return serve(getattr(o, "port", 0), not getattr(o, "no_browser", False))
     if o.command == "doctor":
         for item in engine.check():
             mark = "ok     " if item["ok"] else "MISSING" if item["required"] else "missing"
@@ -74,7 +79,7 @@ def _run(o):
             print(f"{key}: {value if isinstance(value, str) else 'ready' if value else 'not set up'}")
         return 0
     if o.command == "setup":
-        run_here("Setup", lambda job: engine.setup(job, o.latest))
+        run_here("Setup", engine.setup)
         return 0
     if o.command == "list":
         for p in list_projects():
@@ -111,6 +116,26 @@ def _run(o):
         print(disasm.assembly(program, *function))
     elif o.command == "c":
         print(p.decompile(o.address))
+    elif o.command == "callers":
+        program = p.program()
+        for start, sites in sorted(program.callers(o.address).items()):
+            print(f"called by   {program.name(start)} at " + ", ".join(f"0x{site:08X}" for site in sites))
+        for site in program.refs.get(o.address, []):
+            print(f"used by     {program.describe(site)} at 0x{site:08X}")
+        for site in program.pointers.get(o.address, []):
+            print(f"pointer in  data at 0x{site:08X}")
+    elif o.command == "strings":
+        program = p.program()
+        for addr, text in program.strings:
+            if o.search.lower() in text.lower():
+                users = sorted({program.describe(site).split("+")[0] for site in program.refs.get(addr, [])})
+                print(f"{addr:08X} {text!r}" + (f"  used by {', '.join(users[:4])}" if users else ""))
+    elif o.command == "rename":
+        function = p.program().function_at(o.address)
+        if not function:
+            raise JobError("There is no function at that address.")
+        p.rename(function[0], o.name)
+        print("Saved. Run `make` to use the name in the C++ code too.")
     elif o.command in ("replace", "hook"):
         print(p.source_path(p.replace_function(o.address, o.command == "hook")))
     elif o.command == "fix":

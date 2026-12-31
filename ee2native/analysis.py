@@ -25,6 +25,12 @@ _BAD_PRIMARY = {0x13, 0x1D}          # opcodes the R5900 does not have
 _BRANCH = {4, 5, 6, 7, 20, 21, 22, 23}
 
 
+def _has_delay_slot(word):
+    op = word >> 26
+    return (op == 0 and word & 63 in (8, 9)) or (op == 1 and word >> 16 & 31 not in (0x18, 0x19)) or \
+        2 <= op <= 7 or 20 <= op <= 23 or (op in (16, 17, 18) and word >> 21 & 31 == 8)
+
+
 def _plausible(words, start, end):
     """False for data that sits between functions."""
     bad = total = 0
@@ -148,7 +154,7 @@ def analyze(elf, known=None, progress=None):
         else:
             while end - 4 > start and elf.word(end - 4) == 0:
                 end -= 4
-            if elf.word(end - 4) == 0x03E00008:               # keep the delay slot
+            if _has_delay_slot(elf.word(end - 4)):            # a nop there still belongs to it
                 end += 4
         functions.append([start, end, names.get(start, f"sub_{start:08X}")])
 

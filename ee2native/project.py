@@ -219,7 +219,7 @@ class Project:
                 on_line=lambda text: lines.append(text) or False, fail=None)
         if not config.is_file():
             job.log("\n".join(lines[-30:]))
-            raise JobError("PS2Recomp could not analyse this program. The lines above say why.")
+            raise JobError("The recompiler could not analyse this program. The lines above say why.")
         text = config.read_text(encoding="utf-8")
         known = {}
         for name, addr in re.findall(r'"([^"@\s]+)@0x([0-9A-Fa-f]+)"', text):
@@ -322,7 +322,7 @@ class Project:
                 found[f"{start:08X}"] = [cxx_name(parts[0], "sub"), f"{end:08X}"]
         if not found:
             raise JobError("No functions found. The file needs lines like name,0x100000,0x100040,64, which "
-                           "PS2Recomp's Ghidra script ExportPS2Functions.java writes.")
+                           "the Ghidra script ExportPS2Functions.java in the engine folder writes.")
         self.data["map"] = found
         self.save()
         return len(found)
@@ -463,10 +463,10 @@ class Project:
                 return False
             return None
         job.run([engine.find_tool("ps2_recomp"), self.port / "config.toml"], cwd=self.port, quiet=True, on_line=note,
-                fail="PS2Recomp could not translate this program. The lines above say why.")
+                fail="The recompiler could not translate this program. The lines above say why.")
         (self.port / "recompile-warnings.txt").write_text("\n".join(warnings), encoding="utf-8")
         if not (output / "register_functions.cpp").is_file():
-            raise JobError("PS2Recomp produced no code for this program.")
+            raise JobError("The recompiler produced no code for this program.")
         job.log(f"{sum(1 for _ in output.glob('*.cpp'))} C++ files, {len(warnings)} notes in recompile-warnings.txt")
         self.sync_generated(job)
 
@@ -813,9 +813,9 @@ class Project:
             f"{self.data['name']}\nMade with EE2Native and PS2Recomp.\n\n"
             + ("" if with_disc else "Copy all files of your own disc into the disc folder.\n")
             + f"Start {'Play.bat' if os.name == 'nt' else './play.sh'}.\n\n"
-            "F11 full screen, F1 debugger. Arrow keys or WASD move, X or Space is Cross, C or Escape is Circle,\n"
-            "Z is Square, V is Triangle, Q and E are L1 and R1, Shift keys are L2 and R2, Enter is Start, Tab is\n"
-            "Select. Game controllers work too.\n\n"
+            "F11 is full screen, F1 opens the debugger. Arrow keys and WASD move, X is Cross, C is Circle, Z is\n"
+            "Square, V is Triangle, Q and E are L1 and R1, Enter is Start. L2, R2 and Select are 1, 3 and Right\n"
+            "Shift in most games, and Left Shift, Right Shift and Tab in others. Game controllers work too.\n\n"
             "This program contains code translated from the game. Unless you own the rights to the game, keep it\n"
             "for yourself.\n", encoding="utf-8")
         if with_disc:
