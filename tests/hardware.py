@@ -6,6 +6,7 @@ on a real console. This makes a port of every program, runs it and compares the 
     python tests/hardware.py <ps2autotests folder> [part of a test name ...]
 
 Everything is kept in workspace/hardware, so a second run only builds what changed.
+`--built` uses the ports of the last run, `--interpret` runs them without their translated code.
 """
 import concurrent.futures
 import difflib
@@ -109,20 +110,8 @@ def compare(wanted, got):
     return same, len(wanted), changes
 
 
-def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    tests = Path(sys.argv[1]).resolve() / "tests"
-    picks = sys.argv[2:]
-    programs = {p.relative_to(tests).with_suffix("").as_posix(): p for p in sorted(tests.rglob("*.elf"))
-                if p.with_suffix(".expected").is_file()}
-    if picks:
-        programs = {n: p for n, p in programs.items() if any(pick in n for pick in picks)}
-    if not programs:
-        sys.exit("No test programs found there.")
-    workers = os.cpu_count() or 2
-    subprocess.run(["cmake", "--build", str(engine.TOOLS_BUILD), "--config", "Release", "--parallel",
-                    "--target", "ps2_analyzer", "ps2_recomp"], check=True, stdout=subprocess.DEVNULL)
+def prepare(programs, workers):
+    engine.refresh(Job("tests"))                              # once, before several programs need it at the same time
     start = time.time()
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
         broken = {n: e for n, e in pool.map(translate, programs, programs.values()) if e}
@@ -132,6 +121,25 @@ def main():
     start = time.time()
     log = build([n for n in programs if n not in broken])
     print(f"built in {time.time() - start:.0f} s, log in {log}", flush=True)
+
+
+def main():
+    flags, arguments = [a for a in sys.argv[1:] if a.startswith("--")], [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not arguments or set(flags) - {"--interpret", "--built"}:
+        sys.exit(__doc__)
+    if "--interpret" in flags:
+        os.environ["EE2N_INTERPRET_ALL"] = "1"
+    tests = Path(arguments[0]).resolve() / "tests"
+    picks = arguments[1:]
+    programs = {p.relative_to(tests).with_suffix("").as_posix(): p for p in sorted(tests.rglob("*.elf"))
+                if p.with_suffix(".expected").is_file()}
+    if picks:
+        programs = {n: p for n, p in programs.items() if any(pick in n for pick in picks)}
+    if not programs:
+        sys.exit("No test programs found there.")
+    workers = os.cpu_count() or 2
+    if "--built" not in flags:
+        prepare(programs, workers)
     results, details = {}, []
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         for name, got in pool.map(execute, programs, programs.values()):

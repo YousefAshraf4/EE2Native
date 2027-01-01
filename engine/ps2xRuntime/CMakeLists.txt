@@ -79,7 +79,7 @@ else()
         raylib
         GIT_REPOSITORY "https://github.com/raysan5/raylib.git"
         GIT_TAG "5.5" # we will migrate to 4.2.0 later, trust me it will be better
-        GIT_PROGRESS TRUE
+        GIT_SHALLOW TRUE # the history is several hundred megabytes
     )
     FetchContent_MakeAvailable(raylib)
 

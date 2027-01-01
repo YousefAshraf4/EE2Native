@@ -25,9 +25,6 @@ namespace
     };
     const Lanes kLanes;
 
-    // For checking the interpreter: every program can also run without its translation.
-    const bool g_interpretAll = std::getenv("EE2N_INTERPRET_ALL") != nullptr;
-
     // One instruction without its effect on the program counter.
     void execute(uint32_t raw, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -53,6 +50,7 @@ namespace
         }
         ctx->r[0] = _mm_setzero_si128();
         ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+        ctx->vi[0] = 0;
     }
 
     enum class Flow
@@ -60,6 +58,7 @@ namespace
         Next,
         Branch,       // the target is known; the delay slot runs first
         Call,         // the same, and the program means to come back
+        Past,         // a branch that is not taken
         SkipDelay,    // a "likely" branch that is not taken
         System,       // SYSCALL, BREAK and ERET
     };
@@ -72,7 +71,7 @@ namespace
         const auto when = [&](bool taken, bool likely)
         {
             target = taken ? nearTarget : pc + 8u;
-            return taken || !likely ? Flow::Branch : Flow::SkipDelay;
+            return taken ? Flow::Branch : likely ? Flow::SkipDelay : Flow::Past;
         };
         const auto link = [&](uint32_t reg)
         {
@@ -139,6 +138,13 @@ namespace
     }
 }
 
+bool ps2InterpretsEverything()
+{
+    // For checking the interpreter: every program can also run without its translation.
+    static const bool everything = std::getenv("EE2N_INTERPRET_ALL") != nullptr;
+    return everything;
+}
+
 bool PS2Runtime::canInterpret(uint32_t pc) const
 {
     // Program memory, as the game sees it directly or uncached. The kernel's part of it is not the game's.
@@ -162,7 +168,10 @@ void PS2Runtime::interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtim
         return raw;
     };
     const auto translated = [runtime](uint32_t address)
-    { return !g_interpretAll && runtime->hasRecompiledFunction(address); };
+    {
+        return runtime->hasRecompiledFunction(address) &&
+               (!ps2InterpretsEverything() || runtime->m_replacedFunctions.contains(address));
+    };
 
     uint32_t pc = ctx->pc;
     for (;;)
@@ -206,11 +215,33 @@ void PS2Runtime::interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtim
             continue;
         }
 
-        ctx->pc = pc + 4u;
-        ctx->in_delay_slot = true;
-        ctx->branch_pc = pc;
-        execute(fetch(pc + 4u), rdram, ctx, runtime);
-        ctx->in_delay_slot = false;
+        const auto delaySlot = [&](uint32_t at, uint32_t word)
+        {
+            ctx->pc = at;
+            ctx->in_delay_slot = true;
+            ctx->branch_pc = pc;
+            execute(word, rdram, ctx, runtime);
+            ctx->in_delay_slot = false;
+        };
+        uint32_t slot = fetch(pc + 4u), second = 0u;
+        const Flow slotFlow = control(slot, pc + 4u, ctx, second, runtime);
+        if (slotFlow == Flow::Next || slotFlow == Flow::System)
+        {
+            delaySlot(pc + 4u, slot);
+        }
+        else if (flow == Flow::Past)
+        {
+            pc += 4u; // two branches in a row, and the first is not taken
+            continue;
+        }
+        else
+        {
+            // Both are taken: one instruction runs at the first target, as the delay slot of the second branch.
+            if (slotFlow != Flow::SkipDelay)
+                delaySlot(target, fetch(target));
+            ctx->pc = slotFlow == Flow::Branch || slotFlow == Flow::Call ? second : target + 4u;
+            return;
+        }
 
         if (flow == Flow::Call && (translated(target) || !runtime->canInterpret(target)))
         {

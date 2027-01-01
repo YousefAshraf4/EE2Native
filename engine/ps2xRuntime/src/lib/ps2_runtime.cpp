@@ -1342,6 +1342,8 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
     }
 }
 
+bool ps2InterpretsEverything(); // in ps2_interpreter.cpp
+
 PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
 {
     pushDispatchPc(address);
@@ -1350,7 +1352,7 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
     if (generatedFunctionTableSlot(address, slot))
     {
         RecompiledFunction fn = g_ps2RecompiledFunctionTable[slot];
-        if (fn != nullptr)
+        if (fn != nullptr && (!ps2InterpretsEverything() || m_replacedFunctions.contains(address) || !canInterpret(address)))
         {
             return fn;
         }

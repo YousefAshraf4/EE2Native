@@ -245,7 +245,14 @@ class Project:
         known.update(given)
         if any(symbol["name"].startswith(_HOMEBREW) for symbol in elf.symbols):
             config.write_text(_keep_own_library(text), encoding="utf-8")
-        result = analysis.analyze(elf, known)
+        result = first
+        starts = {f[0]: f for f in result["functions"]}
+        if set(known) <= set(starts):
+            for addr, name in known.items():
+                if starts[addr][2].startswith("sub_"):
+                    starts[addr][2] = name
+        else:                                                 # the scan knows functions that the search did not find
+            result = analysis.analyze(elf, known)
         self.cache.mkdir(exist_ok=True)
         (self.cache / "analysis.json").write_text(json.dumps(result), encoding="utf-8")
         with _programs_lock:

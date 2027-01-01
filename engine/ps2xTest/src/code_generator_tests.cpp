@@ -243,6 +243,22 @@ void register_code_generator_tests()
                  "the continuation PC must be visible before a syscall can transfer to the scheduler");
     });
 
+    tc.Run("two branches in a row go to the interpreter", [](TestCase &t) {
+        Function func;
+        func.name = "branch_in_delay_slot";
+        func.start = 0x9040;
+        func.end = 0x9054;
+        func.isRecompiled = true;
+
+        CodeGenerator gen({}, {});
+        const std::string generated = gen.generateFunction(
+            func, {makeBranch(0x9040, 2), makeBranch(0x9044, 2), makeNop(0x9048), makeNop(0x904C), makeNop(0x9050)}, false);
+        const size_t handed = generated.find("ctx->pc = 0x9040u;\n    PS2Runtime::interpret(rdram, ctx, runtime);\n    return;");
+        t.IsTrue(handed != std::string::npos, "the interpreter starts at the first branch");
+        t.IsTrue(generated.find("branch_taken_0x9040") == std::string::npos, "the first branch is not translated");
+        t.IsTrue(generated.find("branch_taken_0x9044") != std::string::npos, "the second is, for jumps to it");
+    });
+
     tc.Run("SYSCALL fallthrough is a resumable entry", [](TestCase &t) {
         Function func;
         func.name = "syscall_resume_entry";

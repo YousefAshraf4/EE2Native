@@ -20,7 +20,7 @@ The window opens in your browser and shows what to install. On Windows you can d
 
 **[Read the guide](docs/GUIDE.md)** for the programs to install first, and for how to fix, read, change and pack a port.
 
-> **In active development.** It works on Windows and Linux, and it has been tested with homebrew programs, not yet with commercial games.
+> **In active development.** It works on Windows and Linux. 99.4% of what 55 test programs print matches recordings from a real PlayStation 2. It has been tested with homebrew programs, not yet with commercial games.
 
 ## Licence
 

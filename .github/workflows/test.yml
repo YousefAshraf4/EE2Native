@@ -81,6 +81,7 @@ jobs:
         run: |
           set -x
           python ee2native.py list
+          if [ "$RUNNER_OS" = Windows ]; then cmd //c "EE2Native.bat list" < /dev/null | grep -q demo; fi
           python ee2native.py functions demo draw_ | grep -q draw_clear
           python ee2native.py strings demo hello | grep -q "used by main"
           python ee2native.py callers demo draw_clear | grep -q main
