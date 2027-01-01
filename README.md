@@ -10,11 +10,7 @@ It brings the whole porting workflow into one tool: disc import, code browsing, 
 
 EE2Native includes no game files. Users must supply their own legally obtained copies.
 
-## Use it in your browser
-
-**[Open EE2Native](https://yousefashraf4.github.io/EE2Native/)**, choose a disc image or a PS2 program, and read its code as C, assembly and C++. There is nothing to install, and your game never leaves your computer. To build and play the port, download the project from the page and go on with EE2Native on your computer.
-
-## Install it
+## Quick start
 
 ```
 git clone https://github.com/YousefAshraf4/EE2Native.git

@@ -147,6 +147,8 @@ class Api:
         if not (runner.current and runner.current.state == "running" and runner.current.project == slug):
             project.save()
         result = project.summary()
+        result["modules"] = [{"program": os.path.basename(m["program"]), "functions": len(m["functions"]),
+                              "addr": min(f[0] for f in m["functions"])} for m in project.modules().modules if m["functions"]]
         result.update(sources=project.sources(), notes=project.data.get("notes", {}), folder=str(project.dir),
                       screen=(project.cache / "screen.png").is_file(), names={})
         if result["steps"]["analyzed"]:

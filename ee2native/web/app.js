@@ -294,7 +294,8 @@ function portPage(p) {
         steps.analyzed ? job(WEB ? "Decompile everything for the download" : "Write all code to files", "decompile") : null,
         steps.built ? h("button", { disabled: busy, onclick: () => pack(p) }, "Pack for another computer") : null,
         h("button", { cls: "danger", disabled: own(), onclick: () => remove(p) }, "Delete"))),
-      h("div", { cls: "panel" }, h("dl", { cls: "facts" }, [["Program", p.program], ["Serial", p.serial && `${p.serial} (${p.region})`], ["CRC", p.crc], ["Made from", p.source]]
+      h("div", { cls: "panel" }, h("dl", { cls: "facts" }, [["Program", p.program], ["Serial", p.serial && `${p.serial} (${p.region})`], ["CRC", p.crc], ["Made from", p.source],
+        ["Loaded code", p.modules.map((m) => `${m.functions.toLocaleString("en")} functions ${m.program ? `of ${m.program}` : `at ${hex(m.addr)}`}`).join(", ")]]
         .filter((f) => f[1]).map(([k, v]) => [h("dt", {}, k), h("dd", { cls: "mono" }, v)])))));
 }
 
