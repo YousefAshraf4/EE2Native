@@ -22,14 +22,14 @@ namespace
 
     constexpr int KE_OK = 0;
     constexpr int KE_ERROR = -1;
-    constexpr int KE_ILLEGAL_THID = -406;
-    constexpr int KE_UNKNOWN_THID = -407;
-    constexpr int KE_UNKNOWN_SEMID = -408;
-    constexpr int KE_DORMANT = -413;
-    constexpr int KE_SEMA_ZERO = -419;
-    constexpr int KE_SEMA_OVF = -420;
-    constexpr int KE_WAIT_DELETE = -425;
-    constexpr int KE_RELEASE_WAIT = -418;
+    constexpr int KE_ILLEGAL_THID = -1;
+    constexpr int KE_UNKNOWN_THID = -1;
+    constexpr int KE_UNKNOWN_SEMID = -1;
+    constexpr int KE_DORMANT = -1;
+    constexpr int KE_SEMA_ZERO = -1;
+    constexpr int KE_SEMA_OVF = -1;
+    constexpr int KE_WAIT_DELETE = -1;
+    constexpr int KE_RELEASE_WAIT = -1;
     constexpr uint32_t K_SEMA_WAIT_READY_ADDR = 0x1900u;
 
     constexpr int THS_RUN = 0x01;
@@ -693,7 +693,7 @@ void register_ps2_runtime_kernel_tests()
             t.Equals(ee.thread(id)->initialPriority, 50, "the initial priority must not change");
         });
 
-        tc.Run("thread lifecycle, nested suspend, WAIT-SUSPEND, and wakeup count are centralized", [](TestCase &t)
+        tc.Run("thread lifecycle, suspend, WAIT-SUSPEND, and wakeup count are centralized", [](TestCase &t)
         {
             TestEnv env;
             EeScheduler &ee = env.runtime.eeScheduler();
@@ -705,15 +705,17 @@ void register_ps2_runtime_kernel_tests()
             t.Equals(ee.startThread(id, 0xCAFEu, env.ctx, false), KE_OK, "StartThread should make a dormant thread ready");
             t.IsTrue(ee.thread(id)->status == EeThreadStatus::Ready, "started thread should be in one ready queue");
             t.Equals(ee.suspendThread(id, false), KE_OK, "first suspend should remove the ready thread");
-            t.Equals(ee.suspendThread(id, false), KE_OK, "nested suspend should increment suspendCount");
-            t.IsTrue(ee.thread(id)->status == EeThreadStatus::Suspended && ee.thread(id)->suspendCount == 2,
-                     "nested suspension should have one suspended membership and count two");
-            t.Equals(ee.resumeThread(id, false), KE_OK, "first resume should only decrement the nested count");
-            t.IsTrue(ee.thread(id)->status == EeThreadStatus::Suspended && ee.thread(id)->suspendCount == 1,
-                     "one outstanding suspend keeps the thread suspended");
-            t.Equals(ee.resumeThread(id, false), KE_OK, "final resume should restore readiness");
-            t.IsTrue(ee.thread(id)->status == EeThreadStatus::Ready && ee.thread(id)->suspendCount == 0,
-                     "final resume should enqueue the thread exactly once");
+            t.Equals(ee.suspendThread(id, false), KE_ERROR, "a suspended thread cannot be suspended again");
+            t.IsTrue(ee.thread(id)->status == EeThreadStatus::Suspended, "the second attempt should change nothing");
+            t.Equals(ee.resumeThread(id, false), KE_OK, "resume should restore readiness");
+            t.IsTrue(ee.thread(id)->status == EeThreadStatus::Ready && !ee.thread(id)->suspended,
+                     "resume should enqueue the thread exactly once");
+            t.Equals(ee.resumeThread(id, false), KE_ERROR, "a thread that is not suspended cannot be resumed");
+
+            t.Equals(ee.suspendThread(EeScheduler::kMainThreadId, false), KE_OK, "a thread may suspend itself");
+            t.IsTrue(ee.currentThread() != nullptr && ee.currentThread()->id == EeScheduler::kMainThreadId,
+                     "and goes on running, as on the console");
+            t.Equals(ee.resumeThread(EeScheduler::kMainThreadId, false), KE_OK, "resume should take the mark away");
 
             t.Equals(ee.wakeupThread(id, false), KE_OK, "wakeup against a non-sleeping thread should accumulate");
             t.Equals(ee.wakeupThread(id, false), KE_OK, "a second wakeup should accumulate independently");
@@ -781,7 +783,7 @@ void register_ps2_runtime_kernel_tests()
                      "SleepThread woken by WakeupThread should return the thread id");
         });
 
-        tc.Run("SetupThread keeps async callback stacks out of a top-of-RAM main stack", [](TestCase &t)
+        tc.Run("callback stacks are in the kernel's memory, away from a main stack at the top", [](TestCase &t)
         {
             TestEnv env;
             EeScheduler &ee = env.runtime.eeScheduler();
@@ -798,8 +800,8 @@ void register_ps2_runtime_kernel_tests()
                      "SetupThread should still return the top of the requested stack");
 
             const uint32_t callbackTop = env.runtime.reserveAsyncCallbackStack(0x4000u, 16u);
-            t.IsTrue(callbackTop != 0u && callbackTop <= kStack,
-                     "callback stacks must be carved below the main thread stack");
+            t.IsTrue(callbackTop >= 0x80000u && callbackTop < 0x100000u,
+                     "callback stacks must leave the game's memory alone");
         });
 
         tc.Run("ChangeThreadPriority returns the previous priority", [](TestCase &t)
@@ -844,7 +846,7 @@ void register_ps2_runtime_kernel_tests()
             t.Equals(getRegS32(env.ctx, 2), id, "ResumeThread should return the resumed thread's id");
             setRegU32(env.ctx, 4, static_cast<uint32_t>(id));
             ps2_syscalls::ResumeThread(env.rdram.data(), &env.ctx, &env.runtime);
-            t.Equals(getRegS32(env.ctx, 2), -415, "resuming a running thread should still report KE_NOT_SUSPEND");
+            t.Equals(getRegS32(env.ctx, 2), KE_ERROR, "resuming a running thread should still report KE_NOT_SUSPEND");
         });
 
         tc.Run("semaphore signal, delete, and release complete blocked contexts with exact results", [](TestCase &t)

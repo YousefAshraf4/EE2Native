@@ -48,6 +48,10 @@ namespace ps2recomp
             case OPCODE_REGIMM:
                 return inst.rt == REGIMM_BLTZL || inst.rt == REGIMM_BGEZL ||
                        inst.rt == REGIMM_BLTZALL || inst.rt == REGIMM_BGEZALL;
+            case OPCODE_COP0:
+            case OPCODE_COP1:
+            case OPCODE_COP2:
+                return inst.rs == COP1_BC && (inst.rt & 2u) != 0u;
             default:
                 return false;
             }

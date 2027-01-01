@@ -463,6 +463,8 @@ inline uint32_t ps2_cfc2(const R5900Context *ctx, uint32_t reg)
         return std::bit_cast<uint32_t>(ctx->vu0_i);
     case 22:
         return std::bit_cast<uint32_t>(ctx->vu0_q);
+    case 24:
+        return 0xC0Cu; // not documented; what a console shows
     case 26:
         return ctx->vu0_tpc >> 3;
     case 27:
@@ -476,6 +478,12 @@ inline uint32_t ps2_cfc2(const R5900Context *ctx, uint32_t reg)
     default:
         return reg < 16u ? ctx->vi[reg] : 0u;
     }
+}
+
+// What BC2T and BC2F test: whether VU1 is running.
+inline bool ps2_cop2_condition(const R5900Context *ctx)
+{
+    return (ctx->vu0_vpu_stat & 0x100u) != 0u;
 }
 
 template <typename Runtime>

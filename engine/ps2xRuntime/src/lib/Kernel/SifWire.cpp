@@ -244,6 +244,7 @@ namespace ps2_sif_wire
             const uint32_t data = hasData ? g_state.dataSource : 0u;
             uint32_t result[2] = {0u, 0u};
             bool answered = true;
+            runtime->eeScheduler().noteIopRequest();
 
             if (sid == kFileIo)
                 result[0] = data ? fileCall(function, rdram, ctx, runtime, data) : 0u;

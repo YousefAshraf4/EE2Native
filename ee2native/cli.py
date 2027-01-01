@@ -13,7 +13,7 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace", line_buffering=True)
     parser = argparse.ArgumentParser(prog="ee2native", description="Reverse engineer, decompile and recompile PS2 "
-                                     "programs into native PC ports. Start with `setup`, then `new <disc image> --make`.")
+                                     "programs into native PC ports. Without a command, its window opens in your browser.")
     parser.add_argument("--version", action="version", version=f"EE2Native {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="command")
 
@@ -25,6 +25,9 @@ def main(argv=None):
     project = (("project",), {"help": "project name, as `list` shows it"})
     address = (("address",), {"help": "function name or hexadecimal address"})
 
+    command("app", "open the window of EE2Native in your browser",
+            (("--port",), {"type": int, "default": 0, "help": "port on this computer; a free one by default"}),
+            (("--no-browser",), {"action": "store_true", "help": "only show the address"}))
     command("setup", "build the engine and install the decompiler")
     command("doctor", "show what this computer has and what is missing")
     command("list", "list projects")
@@ -56,10 +59,10 @@ def main(argv=None):
             (("--with-disc",), {"action": "store_true", "help": "include your disc files, for your own use"}))
     options = parser.parse_args(argv)
 
-    if not options.command:
-        parser.print_help()
-        return 0
     try:
+        if options.command in (None, "app"):
+            from .server import serve
+            return serve(getattr(options, "port", 0), not getattr(options, "no_browser", False))
         return _run(options)
     except JobError as error:
         sys.exit(f"ERROR: {error}")

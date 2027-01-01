@@ -655,8 +655,8 @@ namespace ps2_syscalls
             }
 
             uint32_t callbackFunction = endFunction;
-            if (!runtime->hasFunction(callbackFunction) && callbackFunction >= 0x10000u &&
-                runtime->hasFunction(callbackFunction - 0x10000u))
+            if (!runtime->hasRecompiledFunction(callbackFunction) && callbackFunction >= 0x10000u &&
+                runtime->hasRecompiledFunction(callbackFunction - 0x10000u))
             {
                 callbackFunction -= 0x10000u;
             }
@@ -672,7 +672,7 @@ namespace ps2_syscalls
             callback.context = parent;
             callback.context.pc = callbackFunction;
             SET_GPR_U32(&callback.context, 4, endParameter);
-            SET_GPR_U32(&callback.context, 29, runtime->eeScheduler().invocationStackTop());
+            SET_GPR_U32(&callback.context, 29, 0u);
             SET_GPR_U32(&callback.context, 31, 0u);
             callback.onComplete = [completeClient](const R5900Context &, R5900Context &base)
             {
@@ -691,7 +691,7 @@ namespace ps2_syscalls
             SET_GPR_U32(&invocation.context, 5, guestA1);
             SET_GPR_U32(&invocation.context, 6, guestA2);
             SET_GPR_U32(&invocation.context, 7, guestA3);
-            SET_GPR_U32(&invocation.context, 29, runtime->eeScheduler().invocationStackTop());
+            SET_GPR_U32(&invocation.context, 29, 0u);
             SET_GPR_U32(&invocation.context, 31, 0u);
             invocation.onComplete = [finishCall](const R5900Context &completed, R5900Context &parent)
             {

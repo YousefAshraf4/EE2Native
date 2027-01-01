@@ -98,6 +98,8 @@ struct GuestInvocation
     GuestInvocationKind kind = GuestInvocationKind::Interrupt;
     uint64_t sequence = 0;
     uint64_t tag = 0;
+    uint64_t chain = 0;    // the handlers of one interrupt share a number
+    uint32_t stackTop = 0; // the stack it was given, if any
     R5900Context context{};
     std::function<void(const R5900Context &, R5900Context &)> onComplete;
 };
@@ -116,7 +118,7 @@ struct GuestThread
     int initialPriority = 0;
     int currentPriority = 0;
     EeThreadStatus status = EeThreadStatus::Dormant;
-    int suspendCount = 0;
+    bool suspended = false; // a running thread can be marked too: it stops when it loses the processor
     uint32_t wakeupCount = 0;
     bool ownsStack = false;
     uint32_t tlsBase = 0;
@@ -194,7 +196,7 @@ struct EeThreadSnapshot
     EeThreadStatus status = EeThreadStatus::Dormant;
     EeWaitReason waitReason = EeWaitReason::None;
     int waitId = 0;
-    int suspendCount = 0;
+    bool suspended = false; // a running thread can be marked too: it stops when it loses the processor
     uint32_t wakeupCount = 0;
     uint32_t invocationDepth = 0;
 };
@@ -285,6 +287,8 @@ public:
     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
     // Advances EE time and runs the IOP up to it immediately.
     void accountCycles(uint32_t cycles) noexcept;
+    // The number of the current cycle. Reading it takes a few cycles, so that two readings are never the same.
+    uint64_t readCycle() noexcept;
     [[nodiscard]] bool isExecutingGuest() const noexcept;
 
     // Kernel object API. All calls except postEvent/requestStop execute on the
@@ -297,6 +301,9 @@ public:
     int terminateThread(int id, uint32_t &ownedStack, bool interruptSafe);
     int suspendThread(int id, bool interruptSafe);
     int resumeThread(int id, bool interruptSafe);
+    // On the console, a thread waits for the IOP's answer, and that wait replaces the mark of a thread that suspended
+    // itself. Answers are here at once, but the mark must go all the same.
+    void noteIopRequest();
     void sleepCurrent();
     int wakeupThread(int id, bool interruptSafe);
     int cancelWakeup(int id);
@@ -324,12 +331,12 @@ public:
     [[noreturn]] void invokeCurrent(GuestInvocation invocation);
     [[noreturn]] void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
     [[nodiscard]] bool hasInvocation(GuestInvocationKind kind, uint64_t tag) const;
-    [[nodiscard]] uint32_t invocationStackTop();
+    void giveInvocationStack(GuestInvocation &invocation); // when its stack pointer is 0
 
     int addIrqHandler(bool dmac,
                       uint32_t cause,
                       uint32_t handler,
-                      bool append,
+                      int next,
                       uint32_t argument,
                       uint32_t gp,
                       uint32_t sp);
@@ -455,7 +462,7 @@ private:
     uint32_t m_gsVSyncCallback = 0;
     uint32_t m_gsVSyncCallbackGp = 0;
     uint32_t m_gsVSyncCallbackSp = 0;
-    std::unordered_map<uint64_t, uint32_t> m_invocationStackTops;
+    std::vector<uint32_t> m_invocationStacks;
     std::atomic<uint64_t> m_nextDeadlineCycle{0};
 
     mutable std::mutex m_snapshotMutex;

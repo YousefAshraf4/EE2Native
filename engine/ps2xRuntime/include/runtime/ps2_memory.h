@@ -334,6 +334,9 @@ public:
     void setVu1MscalCallback(Vu1MscalCallback cb) { m_vu1MscalCallback = std::move(cb); }
     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
+    // VIF0 starts a VU0 program, or lets it go on where it stopped.
+    using Vu0ProgramCallback = std::function<void(uint32_t startPC, uint32_t itop, bool resume)>;
+    void setVu0ProgramCallback(Vu0ProgramCallback cb) { m_vu0ProgramCallback = std::move(cb); }
 
     uint8_t *getVU1Code() { return m_vu1Code; }
     const uint8_t *getVU1Code() const { return m_vu1Code; }
@@ -358,6 +361,12 @@ public:
     void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
     void processPendingTransfers();
     std::vector<uint32_t> consumeCompletedDmacCauses();
+
+    // Sets the bit of an interrupt in INTC_STAT, which stays set until the game clears it.
+    void setIntcStatus(uint32_t cause);
+    // The same for an interrupt whose handlers still have to be called.
+    void raiseIntc(uint32_t cause);
+    std::vector<uint32_t> consumeRaisedIntcCauses();
 
     int pollDmaRegisters();
 
@@ -414,14 +423,48 @@ public:
     GifArbiter *m_gifArbiter = nullptr;
     Vu1MscalCallback m_vu1MscalCallback;
     Vu1MscntCallback m_vu1MscntCallback;
+    Vu0ProgramCallback m_vu0ProgramCallback;
 
     uint8_t *m_vu0Code = nullptr;
     uint8_t *m_vu0Data = nullptr;
     uint8_t *m_vu1Code = nullptr;
     uint8_t *m_vu1Data = nullptr;
     bool m_path3Masked = false;
-    uint32_t m_vif1PendingPath2ImageQwc = 0u;
-    bool m_vif1PendingPath2DirectHl = false;
+
+    // What a VIF has started and not finished.
+    struct VifWork
+    {
+        bool busy = false;          // the VIFcode in the CODE register waits for data
+        uint32_t left = 0u;         // vectors, instructions, quadwords or words that it still takes
+        uint32_t address = 0u;      // where the next one goes
+        uint32_t cycle = 0u;        // UNPACK: position in the STCYCL block
+        uint32_t dataBytes = 0u;    // UNPACK: data used so far
+        bool directHl = false;      // DIRECT: the last one was a DIRECTHL
+        bool stopRequested = false; // FBRST.STP: stop after this VIFcode
+        std::vector<uint8_t> held;  // data that was sent and not used yet
+    };
+    std::array<VifWork, 2> m_vifWork;
+
+    // The part of a GIF packet that is still to come, for path 2 and path 3.
+    struct GifStream
+    {
+        std::vector<uint8_t> rest;  // a tag whose data is not complete
+        uint32_t missingImage = 0u; // quadwords of image data
+        bool idle() const { return rest.empty() && missingImage == 0u; }
+    };
+    std::array<GifStream, 2> m_gifStreams;
+
+    void processVifData(uint32_t unit, const uint8_t *data, uint32_t sizeBytes);
+    uint32_t runVif(uint32_t unit, const uint8_t *data, uint32_t sizeBytes);
+    void startVifCode(uint32_t unit);
+    void startVifProgram(uint32_t unit, bool resume, uint32_t startPC);
+    bool continueVifCode(uint32_t unit, const uint8_t *data, uint32_t sizeBytes, uint32_t &pos);
+    bool unpackVifData(uint32_t unit, const uint8_t *data, uint32_t sizeBytes, uint32_t &pos);
+    void resetVif(uint32_t unit);
+    void writeVifRegister(uint32_t unit, uint32_t offset, uint32_t value);
+    uint32_t readVifRegister(uint32_t unit, uint32_t offset) const;
+    void joinGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl);
+    void emitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl);
     std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
 
     struct PendingTransfer
@@ -436,6 +479,7 @@ public:
     std::vector<PendingTransfer> m_pendingVif1Transfers;
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
+    std::vector<uint32_t> m_raisedIntcCauses;
 
     struct CodeRegion
     {
@@ -469,6 +513,7 @@ public:
     void completeDmacChannel(uint32_t channelBase, uint32_t cause);
     size_t pullToIpu(uint8_t *destination, size_t maxQuadwords);
     bool processToScratchpadChain(uint32_t chcr);
+    bool processFromScratchpadChain(uint32_t chcr);
     // DMAC stall control (D_CTRL.STS/STD, D_STADR): sources advance D_STADR, drains park on REFS tags beyond it.
     static constexpr uint32_t kStallSourceFromSpr = 2u;
     static constexpr uint32_t kStallSourceFromIpu = 3u;

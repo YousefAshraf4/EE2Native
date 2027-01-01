@@ -79,7 +79,7 @@ else()
         raylib
         GIT_REPOSITORY "https://github.com/raysan5/raylib.git"
         GIT_TAG "5.5" # we will migrate to 4.2.0 later, trust me it will be better
-        GIT_PROGRESS TRUE
+        GIT_SHALLOW TRUE # the history is several hundred megabytes
     )
     FetchContent_MakeAvailable(raylib)
 
@@ -386,6 +386,7 @@ add_library(ps2_runtime STATIC
     src/lib/gs/gs_cpu_backend.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
+    src/lib/ps2_interpreter.cpp
     src/lib/ps2_ipu.cpp
     src/lib/ps2_pad.cpp
     src/lib/ps2_rom_device.cpp

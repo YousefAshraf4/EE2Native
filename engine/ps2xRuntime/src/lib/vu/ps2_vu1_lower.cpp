@@ -1,792 +1,728 @@
-#include "runtime/ps2_vu1.h"
-#include "runtime/gs/ps2_gif_arbiter.h"
-#include "runtime/gs/gs_frontend.h"
-#include "runtime/ps2_memory.h"
 #include "ps2_vu1_detail.h"
 
-#include <cmath>
-#include <cstring>
-#include <limits>
+// The lower instructions: memory, integers, flags, branches, the divider and the elementary function unit.
 
 namespace
 {
+    // The elementary functions are series with these coefficients. The order of the steps is the one that comes
+    // closest to the results that a real PS2 gives (ps2autotests, tests/vu/lower/efu); they agree to the last
+    // one or two bits.
+    float coefficient(uint32_t bits)
+    {
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    // `value` is (x - 1) / (x + 1), or (y - x) / (y + x) for the angle of a vector.
     float vuEatan(float value)
     {
-        constexpr float coefficients[] = {
-            0.999999344348907f,
-            -0.333298563957214f,
-            0.199465364217758f,
-            -0.13085337519646f,
-            0.096420042216778f,
-            -0.055909886956215f,
-            0.021861229091883f,
-            -0.004054057877511f};
-        constexpr float quarterPi = 0.785398185253143f;
+        static constexpr uint32_t coefficients[] = {0x3F7FFFF5u, 0xBEAAA61Cu, 0x3E4C40A6u, 0xBE0E6C63u,
+                                                    0x3DC577DFu, 0xBD6501C4u, 0x3CB31652u, 0xBB84D7E7u};
+        const float squared = ps2_fmul(value, value);
+        float power = value;
+        float sum = ps2_fmul(coefficient(coefficients[0]), power);
+        for (int index = 1; index < 8; ++index)
+        {
+            power = ps2_fmul(power, squared);
+            sum = ps2_fadd(sum, ps2_fmul(coefficient(coefficients[index]), power));
+        }
+        return ps2_fadd(sum, coefficient(0x3F490FDAu)); // a quarter of pi
+    }
 
-        const float squared = value * value;
-        float polynomial = coefficients[7];
-        for (int index = 6; index >= 0; --index)
-            polynomial = coefficients[index] + squared * polynomial;
-        return quarterPi + value * polynomial;
+    float vuEatanRatio(float y, float x)
+    {
+        return vuEatan(ps2_fdiv(ps2_fsub(y, x), ps2_fadd(y, x)));
     }
 
     float vuEsin(float value)
     {
-        constexpr float coefficients[] = {
-            1.0f,
-            -0.166666567325592f,
-            0.008333025500178f,
-            -0.000198074136279f,
-            0.000002601886990f};
-
-        const float squared = value * value;
-        float polynomial = coefficients[4];
-        for (int index = 3; index >= 0; --index)
-            polynomial = coefficients[index] + squared * polynomial;
-        return value * polynomial;
+        static constexpr uint32_t coefficients[] = {0xBE2AAAA4u, 0x3C08873Eu, 0xB94FB21Fu, 0x362E9C14u};
+        const float squared = ps2_fmul(value, value);
+        float power = value;
+        float sum = value;
+        for (uint32_t bits : coefficients)
+        {
+            power = ps2_fmul(power, squared);
+            sum = ps2_fadd(sum, ps2_fmul(coefficient(bits), power));
+        }
+        return sum;
     }
 
+    // e to the power of minus `value`.
     float vuEexp(float value)
     {
-        constexpr float coefficients[] = {
-            0.249998688697815f,
-            0.031257584691048f,
-            0.002591371303424f,
-            0.000171562001924f,
-            0.000005430199963f,
-            0.000000690600018f};
-
-        float polynomial = coefficients[5];
-        for (int index = 4; index >= 0; --index)
-            polynomial = coefficients[index] + value * polynomial;
-        polynomial = 1.0f + value * polynomial;
-        polynomial *= polynomial;
-        polynomial *= polynomial;
-        return polynomial != 0.0f ? 1.0f / polynomial : std::numeric_limits<float>::max();
+        static constexpr uint32_t coefficients[] = {0x3E7FFFA8u, 0x3D0007F4u, 0x3B29D3FFu,
+                                                    0x3933E553u, 0x36B63510u, 0x353961ACu};
+        float power = value;
+        float sum = ps2_fmul(coefficient(coefficients[0]), power);
+        for (int index = 1; index < 6; ++index)
+        {
+            power = ps2_fmul(power, value);
+            sum = ps2_fadd(sum, ps2_fmul(coefficient(coefficients[index]), power));
+        }
+        sum = ps2_fadd(sum, 1.0f);
+        sum = ps2_fmul(sum, sum);
+        sum = ps2_fmul(sum, sum);
+        return ps2_fdiv(1.0f, sum);
     }
+
+    float vuLengthSquared(const float *vector)
+    {
+        return ps2_fadd(ps2_fadd(ps2_fmul(vector[0], vector[0]), ps2_fmul(vector[1], vector[1])),
+                        ps2_fmul(vector[2], vector[2]));
+    }
+
+    float vuReciprocalRoot(float value)
+    {
+        return ps2_fdiv(1.0f, ps2_fsqrt(value));
+    }
+
+    int32_t signed16(int32_t value) { return static_cast<int16_t>(value); }
+    uint32_t laneOf(uint32_t field) { return field & 3u; }
+
+    __m128 allLanes(uint32_t bits) { return _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(bits))); }
+
+    // ---- Memory. Addresses count quadwords.
+
+    uint32_t addressOf(const VuCore &vu, uint32_t reg, int32_t offset = 0)
+    {
+        return static_cast<uint32_t>(vu.state.vi[reg] + offset) & 0xFFFFu;
+    }
+
+    void lq(VuCore &vu, const VuPair &pair)
+    {
+        vu.write(pair.lowerD, vu.load(addressOf(vu, pair.viS, pair.immediate)), pair.lowerMask);
+    }
+
+    void sq(VuCore &vu, const VuPair &pair)
+    {
+        vu.store(addressOf(vu, pair.viT, pair.immediate), vu.vector(pair.lowerS), pair.lowerMask);
+    }
+
+    void setVi(VuCore &vu, uint32_t reg, int32_t value) { vu.state.vi[reg] = signed16(value); }
+
+    // For the instructions whose result a branch right behind them does not see yet.
+    void setViDelayed(VuCore &vu, uint32_t reg, int32_t value)
+    {
+        vu.previousVi = vu.state.vi[reg];
+        vu.state.vi[reg] = signed16(value);
+    }
+
+    void lqi(VuCore &vu, const VuPair &pair)
+    {
+        const uint32_t address = addressOf(vu, pair.viS);
+        setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] + 1);
+        vu.write(pair.lowerD, vu.load(address), pair.lowerMask);
+    }
+
+    void lqd(VuCore &vu, const VuPair &pair)
+    {
+        setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] - 1);
+        vu.write(pair.lowerD, vu.load(addressOf(vu, pair.viS)), pair.lowerMask);
+    }
+
+    void sqi(VuCore &vu, const VuPair &pair)
+    {
+        const uint32_t address = addressOf(vu, pair.viT);
+        setViDelayed(vu, pair.viD, vu.state.vi[pair.viT] + 1);
+        vu.store(address, vu.vector(pair.lowerS), pair.lowerMask);
+    }
+
+    void sqd(VuCore &vu, const VuPair &pair)
+    {
+        setViDelayed(vu, pair.viD, vu.state.vi[pair.viT] - 1);
+        vu.store(addressOf(vu, pair.viT), vu.vector(pair.lowerS), pair.lowerMask);
+    }
+
+    // ILW and ILWR. lowerT holds the lane.
+    void ilw(VuCore &vu, const VuPair &pair)
+    {
+        alignas(16) int32_t words[4];
+        _mm_store_si128(reinterpret_cast<__m128i *>(words),
+                        _mm_castps_si128(vu.load(addressOf(vu, pair.viS, pair.immediate))));
+        setVi(vu, pair.viT, words[pair.lowerT]);
+        vu.viReady[pair.viT] = vu.clock + VuCore::Latency;
+    }
+
+    void isw(VuCore &vu, const VuPair &pair)
+    {
+        const uint32_t value = static_cast<uint16_t>(vu.state.vi[pair.viT]);
+        vu.store(addressOf(vu, pair.viS, pair.immediate), allLanes(value), pair.lowerMask);
+    }
+
+    // ---- Integers
+
+    void iaddImmediate(VuCore &vu, const VuPair &pair)
+    {
+        setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] + pair.immediate);
+    }
+    void iadd(VuCore &vu, const VuPair &pair) { setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] + vu.state.vi[pair.viT]); }
+    void isub(VuCore &vu, const VuPair &pair) { setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] - vu.state.vi[pair.viT]); }
+    void iand(VuCore &vu, const VuPair &pair) { setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] & vu.state.vi[pair.viT]); }
+    void ior(VuCore &vu, const VuPair &pair) { setViDelayed(vu, pair.viD, vu.state.vi[pair.viS] | vu.state.vi[pair.viT]); }
+
+    void mtir(VuCore &vu, const VuPair &pair)
+    {
+        setViDelayed(vu, pair.viD, std::bit_cast<int32_t>(vu.scalar(pair.lowerS)));
+    }
+
+    void mfir(VuCore &vu, const VuPair &pair)
+    {
+        vu.write(pair.lowerD, allLanes(static_cast<uint32_t>(signed16(vu.state.vi[pair.viS]))), pair.lowerMask);
+    }
+
+    void xtop(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(vu.state.top & 0x3FFu)); }
+    void xitop(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(vu.state.itop & 0x3FFu)); }
+
+    // ---- Flags. Those that arrived by now are moved to the registers first.
+
+    uint32_t clipFlags(VuCore &vu)
+    {
+        vu.settle();
+        return vu.state.clip & 0xFFFFFFu;
+    }
+    uint32_t statusFlags(VuCore &vu)
+    {
+        vu.settle();
+        return vu.state.status & 0xFFFu;
+    }
+    uint32_t macFlags(VuCore &vu)
+    {
+        vu.settle();
+        return vu.state.mac & 0xFFFFu;
+    }
+
+    void fceq(VuCore &vu, const VuPair &pair) { setVi(vu, 1u, clipFlags(vu) == static_cast<uint32_t>(pair.immediate)); }
+    void fcand(VuCore &vu, const VuPair &pair) { setVi(vu, 1u, (clipFlags(vu) & static_cast<uint32_t>(pair.immediate)) != 0u); }
+    void fcor(VuCore &vu, const VuPair &pair) { setVi(vu, 1u, (clipFlags(vu) | static_cast<uint32_t>(pair.immediate)) == 0xFFFFFFu); }
+    void fcget(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(clipFlags(vu) & 0xFFFu)); }
+
+    void fcset(VuCore &vu, const VuPair &pair)
+    {
+        vu.workingClip = static_cast<uint32_t>(pair.immediate);
+        vu.addFlags(VuFlagClip, vu.workingClip);
+    }
+
+    void fseq(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, statusFlags(vu) == static_cast<uint32_t>(pair.immediate)); }
+    void fsand(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(statusFlags(vu)) & pair.immediate); }
+    void fsor(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(statusFlags(vu)) | pair.immediate); }
+
+    void fsset(VuCore &vu, const VuPair &pair)
+    {
+        // The upper instruction of the same pair does not change the status flags then.
+        if (vu.flagTail != vu.flagHead)
+        {
+            VuFlagEntry &last = vu.flags[(vu.flagTail - 1u) % VuCore::FlagEntries];
+            if (last.ready == vu.clock + VuCore::Latency)
+                last.kinds &= ~static_cast<uint32_t>(VuFlagStatus);
+        }
+        vu.addFlags(VuFlagSticky, static_cast<uint32_t>(pair.immediate) & 0xFC0u);
+    }
+
+    uint32_t low16(const VuCore &vu, uint32_t reg) { return static_cast<uint16_t>(vu.state.vi[reg]); }
+    void fmeq(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, macFlags(vu) == low16(vu, pair.viS)); }
+    void fmand(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(macFlags(vu) & low16(vu, pair.viS))); }
+    void fmor(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>(macFlags(vu) | low16(vu, pair.viS))); }
+
+    // ---- Branches
+
+    int32_t branchVi(const VuCore &vu, uint32_t reg)
+    {
+        if (reg != 0u && vu.previous != nullptr && vu.previous->delayedVi == reg)
+            return vu.previousVi;
+        return vu.state.vi[reg];
+    }
+
+    void takeBranch(VuCore &vu, const VuPair &pair) { vu.branch(vu.state.pc + 8u + static_cast<uint32_t>(pair.immediate)); }
+    // In the slot of a taken branch, this is the address behind the first instruction at its target.
+    void link(VuCore &vu, const VuPair &pair) { setVi(vu, pair.viD, static_cast<int32_t>((vu.nextPc + 8u) / 8u)); }
+
+    void b(VuCore &vu, const VuPair &pair) { takeBranch(vu, pair); }
+    void bal(VuCore &vu, const VuPair &pair)
+    {
+        link(vu, pair);
+        takeBranch(vu, pair);
+    }
+    void jr(VuCore &vu, const VuPair &pair) { vu.branch(low16(vu, pair.viS) * 8u); }
+    void jalr(VuCore &vu, const VuPair &pair)
+    {
+        const uint32_t target = low16(vu, pair.viS) * 8u;
+        link(vu, pair);
+        vu.branch(target);
+    }
+
+    void ibeq(VuCore &vu, const VuPair &pair)
+    {
+        if (signed16(branchVi(vu, pair.viS)) == signed16(branchVi(vu, pair.viT)))
+            takeBranch(vu, pair);
+    }
+    void ibne(VuCore &vu, const VuPair &pair)
+    {
+        if (signed16(branchVi(vu, pair.viS)) != signed16(branchVi(vu, pair.viT)))
+            takeBranch(vu, pair);
+    }
+    void ibltz(VuCore &vu, const VuPair &pair)
+    {
+        if (signed16(branchVi(vu, pair.viS)) < 0)
+            takeBranch(vu, pair);
+    }
+    void ibgtz(VuCore &vu, const VuPair &pair)
+    {
+        if (signed16(branchVi(vu, pair.viS)) > 0)
+            takeBranch(vu, pair);
+    }
+    void iblez(VuCore &vu, const VuPair &pair)
+    {
+        if (signed16(branchVi(vu, pair.viS)) <= 0)
+            takeBranch(vu, pair);
+    }
+    void ibgez(VuCore &vu, const VuPair &pair)
+    {
+        if (signed16(branchVi(vu, pair.viS)) >= 0)
+            takeBranch(vu, pair);
+    }
+
+    // ---- Moves
+
+    void moveVf(VuCore &vu, const VuPair &pair) { vu.write(pair.lowerD, vu.vector(pair.lowerS), pair.lowerMask); }
+    void mr32(VuCore &vu, const VuPair &pair)
+    {
+        const __m128 value = vu.vector(pair.lowerS);
+        vu.write(pair.lowerD, _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 3, 2, 1)), pair.lowerMask);
+    }
+    void mfp(VuCore &vu, const VuPair &pair)
+    {
+        vu.settleP(vu.clock);
+        vu.write(pair.lowerD, _mm_set1_ps(vu.state.p), pair.lowerMask);
+    }
+    void loi(VuCore &vu, const VuPair &pair) { vu.state.i = std::bit_cast<float>(pair.immediate); }
+
+    // ---- Random numbers
+
+    void rget(VuCore &vu, const VuPair &pair) { vu.write(pair.lowerD, allLanes(vu.state.r), pair.lowerMask); }
+    void rnext(VuCore &vu, const VuPair &pair)
+    {
+        const uint32_t r = vu.state.r;
+        vu.state.r = 0x3F800000u | (((r << 1) ^ ((r >> 4) & 1u) ^ ((r >> 22) & 1u)) & 0x007FFFFFu);
+        rget(vu, pair);
+    }
+    void rinit(VuCore &vu, const VuPair &pair)
+    {
+        vu.state.r = 0x3F800000u | (std::bit_cast<uint32_t>(vu.scalar(pair.lowerS)) & 0x007FFFFFu);
+    }
+    void rxor(VuCore &vu, const VuPair &pair)
+    {
+        vu.state.r = 0x3F800000u | ((vu.state.r ^ std::bit_cast<uint32_t>(vu.scalar(pair.lowerS))) & 0x007FFFFFu);
+    }
+
+    // ---- The divider: Q and the I and D bits of the status register
+
+    constexpr uint32_t StatusInvalid = 0x10u, StatusZeroDivisor = 0x20u;
+
+    uint32_t zeroDivisorStatus(float numerator) { return ps2_fzero(numerator) ? StatusInvalid : StatusZeroDivisor; }
+
+    void divide(VuCore &vu, const VuPair &pair)
+    {
+        const float numerator = vu.scalar(pair.lowerS), denominator = vu.scalar(pair.lowerT);
+        vu.startDivider(ps2_fdiv(numerator, denominator), 7, ps2_fzero(denominator) ? zeroDivisorStatus(numerator) : 0u);
+    }
+    void squareRoot(VuCore &vu, const VuPair &pair)
+    {
+        const float value = vu.scalar(pair.lowerT);
+        vu.startDivider(ps2_fsqrt(value), 7, !ps2_fzero(value) && std::signbit(value) ? StatusInvalid : 0u);
+    }
+    void reciprocalRoot(VuCore &vu, const VuPair &pair)
+    {
+        const float numerator = vu.scalar(pair.lowerS), value = vu.scalar(pair.lowerT);
+        uint32_t status = !ps2_fzero(value) && std::signbit(value) ? StatusInvalid : 0u;
+        if (ps2_fzero(value))
+            status = zeroDivisorStatus(numerator);
+        vu.startDivider(ps2_frsqrt(numerator, value), 13, status);
+    }
+
+    // ---- The elementary function unit: P
+
+    const float *lanes(const VuCore &vu, const VuPair &pair, float (&values)[4])
+    {
+        _mm_storeu_ps(values, vu.vector(pair.lowerS));
+        return values;
+    }
+
+    void esadd(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        vu.startElementary(vuLengthSquared(lanes(vu, pair, v)), 11);
+    }
+    void ersadd(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        vu.startElementary(ps2_fdiv(1.0f, vuLengthSquared(lanes(vu, pair, v))), 18);
+    }
+    void eleng(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        vu.startElementary(ps2_fsqrt(vuLengthSquared(lanes(vu, pair, v))), 18);
+    }
+    void erleng(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        vu.startElementary(vuReciprocalRoot(vuLengthSquared(lanes(vu, pair, v))), 24);
+    }
+    void eatanxy(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        lanes(vu, pair, v);
+        vu.startElementary(vuEatanRatio(v[1], v[0]), 54);
+    }
+    void eatanxz(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        lanes(vu, pair, v);
+        vu.startElementary(vuEatanRatio(v[2], v[0]), 54);
+    }
+    void esum(VuCore &vu, const VuPair &pair)
+    {
+        float v[4];
+        lanes(vu, pair, v);
+        vu.startElementary(ps2_fadd(ps2_fadd(ps2_fadd(v[0], v[1]), v[2]), v[3]), 12);
+    }
+    void esqrt(VuCore &vu, const VuPair &pair) { vu.startElementary(ps2_fsqrt(vu.scalar(pair.lowerS)), 12); }
+    void ersqrt(VuCore &vu, const VuPair &pair) { vu.startElementary(vuReciprocalRoot(vu.scalar(pair.lowerS)), 18); }
+    void ercpr(VuCore &vu, const VuPair &pair) { vu.startElementary(ps2_fdiv(1.0f, vu.scalar(pair.lowerS)), 12); }
+    void esin(VuCore &vu, const VuPair &pair) { vu.startElementary(vuEsin(vu.scalar(pair.lowerS)), 29); }
+    void eatan(VuCore &vu, const VuPair &pair) { vu.startElementary(vuEatanRatio(vu.scalar(pair.lowerS), 1.0f), 54); }
+    void eexp(VuCore &vu, const VuPair &pair) { vu.startElementary(vuEexp(vu.scalar(pair.lowerS)), 44); }
+
+    void xgkick(VuCore &vu, const VuPair &pair) { vu.startPath1(addressOf(vu, pair.viS)); }
+
+    struct ElementaryFunction
+    {
+        VuHandler handler;
+        uint8_t lanes; // that it reads; 0 for the one that the instruction names
+    };
+
+    constexpr ElementaryFunction ElementaryFunctions[16] = {
+        {esadd, 7}, {ersadd, 7}, {eleng, 7}, {erleng, 7}, {eatanxy, 3}, {eatanxz, 5}, {esum, 15}, {nullptr, 0},
+        {esqrt, 0}, {ersqrt, 0}, {ercpr, 0}, {nullptr, 0}, {esin, 0}, {eatan, 0}, {eexp, 0}, {nullptr, 0}};
 }
 
-// ============================================================================
-// Lower instructions
-// ============================================================================
-void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr)
+void vuDecodeLower(VuPair &pair, uint32_t instruction, bool vu1)
 {
-    (void)upperInstr;
-    if (instr == 0x00000000 || instr == 0x8000033C) // NOP
+    pair.lower = nullptr;
+    pair.delayedVi = 0u;
+    pair.readsVi = 0u;
+
+    if ((pair.raw >> 63) != 0u) // the I bit: this word is a number for I
+    {
+        pair.lower = loi;
+        pair.immediate = static_cast<int32_t>(instruction);
+        return;
+    }
+    if (instruction == 0u || instruction == 0x8000033Cu)
         return;
 
-    uint8_t opHi = (instr >> 25) & 0x7F;
-    const uint32_t pcMask = microAddressMask();
+    const uint32_t lanes = vuFieldLanes(instruction);
+    const uint32_t s = vuFieldS(instruction), t = vuFieldT(instruction), d = vuFieldD(instruction);
+    const uint32_t viS = s & 0xFu, viT = t & 0xFu, viD = d & 0xFu;
+    const uint32_t laneS = laneOf(instruction >> 21), laneT = laneOf(instruction >> 23);
+    const int32_t immediate11 = static_cast<int32_t>(instruction << 21) >> 21;
+    const int32_t immediate12 = static_cast<int32_t>(((instruction >> 10) & 0x800u) | (instruction & 0x7FFu));
+    const int32_t immediate15 = static_cast<int32_t>(((instruction >> 10) & 0x7800u) | (instruction & 0x7FFu));
 
-    // The lower instruction encoding uses bits 31:25 for the primary opcode
-    switch (opHi)
+    pair.lowerMask = vuLaneMask(lanes);
+    pair.lowerS = static_cast<uint16_t>(vuOffset(s));
+    pair.lowerT = static_cast<uint16_t>(vuOffset(t));
+    pair.lowerD = VuOffsetDiscard;
+    pair.viS = static_cast<uint8_t>(viS);
+    pair.viT = static_cast<uint8_t>(viT);
+    pair.immediate = 0;
+
+    const auto target = [](uint32_t reg) { return static_cast<uint8_t>(reg == 0u ? 16u : reg); };
+    pair.viD = target(viT);
+
+    const auto readsVf = [&](uint32_t reg, uint32_t mask) { vuAddLanes(pair.reads, reg, mask); };
+    const auto writesVf = [&]()
     {
-    case 0x00: // LQ (Load Quadword from VU data memory)
+        pair.lowerD = static_cast<uint16_t>(vuTargetOffset(t));
+        vuAddLanes(pair.writes, t, lanes);
+    };
+    const auto readsVi = [&](uint32_t reg)
     {
-        uint8_t it = FT(instr);  // VF destination
-        uint8_t is = VIS(instr); // VI base
-        uint8_t dest = (instr >> 21) & 0xF;
-        int16_t imm = IMM11(instr);
-        uint32_t addr = ((uint32_t)(int32_t)(m_state.vi[is] + imm)) * 16u;
-        addr &= (dataSize - 1);
-        if (addr + 16 <= dataSize)
-        {
-            float tmp[4];
-            std::memcpy(tmp, vuData + addr, 16);
-            applyDest(m_state.vf[it], tmp, dest);
-        }
+        if (reg == 0u)
+            return;
+        pair.readsVi |= static_cast<uint16_t>(1u << reg);
+        vuAddVi(pair.reads);
+    };
+    // The result of an integer instruction.
+    const auto writesVi = [&](uint32_t reg, bool delayed)
+    {
+        pair.viD = target(reg);
+        if (delayed)
+            pair.delayedVi = static_cast<uint8_t>(reg);
+    };
+    const auto loadsVi = [&]()
+    {
+        pair.viT = target(viT);
+        pair.lowerT = static_cast<uint16_t>((lanes & 1u) != 0u ? 0u : (lanes & 2u) != 0u ? 1u : (lanes & 4u) != 0u ? 2u : 3u);
+        vuAddVi(pair.writes);
+    };
+
+    const uint32_t group = instruction >> 25;
+    switch (group)
+    {
+    case 0x00:
+        pair.lower = lq;
+        pair.immediate = immediate11;
+        readsVi(viS);
+        writesVf();
         return;
-    }
-    case 0x01: // SQ (Store Quadword to VU data memory)
-    {
-        uint8_t is = FS(instr);  // VF source
-        uint8_t it = VIT(instr); // VI base
-        uint8_t dest = (instr >> 21) & 0xF;
-        int16_t imm = IMM11(instr);
-        uint32_t addr = ((uint32_t)(int32_t)(m_state.vi[it] + imm)) * 16u;
-        addr &= (dataSize - 1);
-        if (addr + 16 <= dataSize)
-        {
-            uint32_t words[4]{};
-            std::memcpy(words, m_state.vf[is], sizeof(words));
-            queueStore(addr, words, dest);
-        }
+    case 0x01:
+        pair.lower = sq;
+        pair.immediate = immediate11;
+        readsVi(viT);
+        readsVf(s, lanes);
         return;
-    }
-    case 0x04: // ILW (Integer Load Word from VU data memory)
-    {
-        uint8_t it = VIT(instr); // VI destination
-        uint8_t is = VIS(instr); // VI base
-        uint8_t dest = (instr >> 21) & 0xF;
-        int16_t imm = IMM11(instr);
-        uint32_t addr = ((uint32_t)(int32_t)(m_state.vi[is] + imm)) * 16u;
-        addr &= (dataSize - 1);
-        if (addr + 16 <= dataSize)
-        {
-            int comp = 0;
-            if (dest & 0x8)
-                comp = 0;
-            else if (dest & 0x4)
-                comp = 1;
-            else if (dest & 0x2)
-                comp = 2;
-            else
-                comp = 3;
-            uint32_t v;
-            std::memcpy(&v, vuData + addr + comp * 4, 4);
-            if (it != 0)
-                m_state.vi[it] = (int32_t)(int16_t)(v & 0xFFFF);
-        }
+    case 0x04:
+        pair.lower = ilw;
+        pair.immediate = immediate11;
+        readsVi(viS);
+        loadsVi();
         return;
-    }
-    case 0x05: // ISW (Integer Store Word to VU data memory)
-    {
-        uint8_t it = VIT(instr); // VI source
-        uint8_t is = VIS(instr); // VI base
-        uint8_t dest = (instr >> 21) & 0xF;
-        int16_t imm = IMM11(instr);
-        uint32_t addr = ((uint32_t)(int32_t)(m_state.vi[is] + imm)) * 16u;
-        addr &= (dataSize - 1);
-        if (addr + 16 <= dataSize)
-        {
-            const uint32_t val = static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[it] & 0xFFFF));
-            const uint32_t words[4] = {val, val, val, val};
-            queueStore(addr, words, dest);
-        }
+    case 0x05:
+        pair.lower = isw;
+        pair.immediate = immediate11;
+        readsVi(viS);
+        readsVi(viT);
         return;
-    }
     case 0x08: // IADDIU
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        int16_t imm = (int16_t)(instr & 0x7FF) | ((instr >> 10) & 0x7800);
-        if (it != 0)
-            m_state.vi[it] = (int16_t)(m_state.vi[is] + imm);
-        return;
-    }
     case 0x09: // ISUBIU
+        pair.lower = iaddImmediate;
+        pair.immediate = group == 0x08u ? immediate15 : -immediate15;
+        readsVi(viS);
+        writesVi(viT, true);
+        return;
+    case 0x10:
+    case 0x11:
+    case 0x12:
+    case 0x13:
     {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        int16_t imm = (int16_t)(instr & 0x7FF) | ((instr >> 10) & 0x7800);
-        if (it != 0)
-            m_state.vi[it] = (int16_t)(m_state.vi[is] - imm);
+        static constexpr VuHandler handlers[4] = {fceq, fcset, fcand, fcor};
+        pair.lower = handlers[group & 3u];
+        pair.immediate = static_cast<int32_t>(instruction & 0xFFFFFFu);
         return;
     }
-    case 0x10: // FCEQ
+    case 0x14:
+    case 0x15:
+    case 0x16:
+    case 0x17:
     {
-        uint32_t imm24 = instr & 0xFFFFFF;
-        if (1 != 0)
-            m_state.vi[1] = ((m_state.clip & 0xFFFFFF) == imm24) ? 1 : 0;
+        static constexpr VuHandler handlers[4] = {fseq, fsset, fsand, fsor};
+        pair.lower = handlers[group & 3u];
+        pair.immediate = immediate12;
         return;
     }
-    case 0x11: // FCSET
+    case 0x18:
+    case 0x1A:
+    case 0x1B:
+        pair.lower = group == 0x18u ? fmeq : group == 0x1Au ? fmand : fmor;
+        readsVi(viS);
+        return;
+    case 0x1C:
+        pair.lower = fcget;
+        return;
+    case 0x20:
+    case 0x21:
+        pair.lower = group == 0x20u ? b : bal;
+        pair.immediate = immediate11 * 8;
+        pair.flags |= VuPairBranch;
+        return;
+    case 0x24:
+    case 0x25:
+        pair.lower = group == 0x24u ? jr : jalr;
+        pair.flags |= VuPairBranch;
+        readsVi(viS);
+        return;
+    case 0x28:
+    case 0x29:
+        pair.lower = group == 0x28u ? ibeq : ibne;
+        pair.immediate = immediate11 * 8;
+        pair.flags |= VuPairBranch;
+        readsVi(viS);
+        readsVi(viT);
+        return;
+    case 0x2C:
+    case 0x2D:
+    case 0x2E:
+    case 0x2F:
     {
-        queueFcset(instr & 0xFFFFFFu);
+        static constexpr VuHandler handlers[4] = {ibltz, ibgtz, iblez, ibgez};
+        pair.lower = handlers[group & 3u];
+        pair.immediate = immediate11 * 8;
+        pair.flags |= VuPairBranch;
+        readsVi(viS);
         return;
     }
-    case 0x12: // FCAND
-    {
-        uint32_t imm24 = instr & 0xFFFFFF;
-        if (1 != 0)
-            m_state.vi[1] = ((m_state.clip & imm24) != 0) ? 1 : 0;
-        return;
-    }
-    case 0x13: // FCOR
-    {
-        uint32_t imm24 = instr & 0xFFFFFF;
-        if (1 != 0)
-            m_state.vi[1] = ((m_state.clip | imm24) == 0xFFFFFF) ? 1 : 0;
-        return;
-    }
-    case 0x14: // FSEQ
-    {
-        const uint8_t it = VIT(instr);
-        const uint16_t imm12 = static_cast<uint16_t>((((instr >> 21) & 0x1u) << 11) | (instr & 0x7FFu));
-        if (it != 0)
-            m_state.vi[it] = ((m_state.status & 0xFFFu) == imm12) ? 1 : 0;
-        return;
-    }
-    case 0x15: // FSSET
-    {
-        const uint16_t imm12 = static_cast<uint16_t>((((instr >> 21) & 0x1u) << 11) | (instr & 0x7FFu));
-        queueFsset(imm12);
-        return;
-    }
-    case 0x16: // FSAND
-    {
-        const uint8_t it = VIT(instr);
-        const uint16_t imm12 = static_cast<uint16_t>((((instr >> 21) & 0x1u) << 11) | (instr & 0x7FFu));
-        if (it != 0)
-            m_state.vi[it] = static_cast<int32_t>((m_state.status & 0xFFFu) & imm12);
-        return;
-    }
-    case 0x17: // FSOR
-    {
-        const uint8_t it = VIT(instr);
-        const uint16_t imm12 = static_cast<uint16_t>((((instr >> 21) & 0x1u) << 11) | (instr & 0x7FFu));
-        if (it != 0)
-            m_state.vi[it] = static_cast<int32_t>((m_state.status & 0xFFFu) | imm12);
-        return;
-    }
-    case 0x18: // FMEQ
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        if (it != 0)
-            m_state.vi[it] = ((m_state.mac & 0xFFFF) == (uint32_t)(uint16_t)m_state.vi[is]) ? 1 : 0;
-        return;
-    }
-    case 0x1A: // FMAND
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        if (it != 0)
-            m_state.vi[it] = (int32_t)(m_state.mac & (uint32_t)(uint16_t)m_state.vi[is]);
-        return;
-    }
-    case 0x1B: // FMOR
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        if (it != 0)
-            m_state.vi[it] = (int32_t)(m_state.mac | (uint32_t)(uint16_t)m_state.vi[is]);
-        return;
-    }
-    case 0x1C: // FCGET
-    {
-        const uint8_t it = VIT(instr);
-        if (it != 0)
-            m_state.vi[it] = static_cast<int32_t>(m_state.clip & 0x0FFFu);
-        return;
-    }
-    case 0x20: // B (unconditional branch)
-    {
-        int16_t imm = IMM11(instr);
-        uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-        m_state.branchPending = true;
-        m_state.branchTarget = target;
-        m_state.branchDelay = 1;
-        return;
-    }
-    case 0x21: // BAL (Branch and link)
-    {
-        uint8_t it = VIT(instr);
-        int16_t imm = IMM11(instr);
-        uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-        if (it != 0)
-            m_state.vi[it] = (int32_t)((m_state.pc + 16) / 8);
-        m_state.branchPending = true;
-        m_state.branchTarget = target;
-        m_state.branchDelay = 1;
-        return;
-    }
-    case 0x24: // JR
-    {
-        uint8_t is = VIS(instr);
-        uint32_t target = ((uint32_t)(uint16_t)readBranchVi(is) * 8u) & pcMask;
-        m_state.branchPending = true;
-        m_state.branchTarget = target;
-        m_state.branchDelay = 1;
-        return;
-    }
-    case 0x25: // JALR
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        uint32_t target = ((uint32_t)(uint16_t)readBranchVi(is) * 8u) & pcMask;
-        if (it != 0)
-            m_state.vi[it] = (int32_t)((m_state.pc + 16) / 8);
-        m_state.branchPending = true;
-        m_state.branchTarget = target;
-        m_state.branchDelay = 1;
-        return;
-    }
-    case 0x28: // IBEQ
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        int16_t imm = IMM11(instr);
-        if ((int16_t)readBranchVi(is) == (int16_t)readBranchVi(it))
-        {
-            uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-            m_state.branchPending = true;
-            m_state.branchTarget = target;
-            m_state.branchDelay = 1;
-        }
-        return;
-    }
-    case 0x29: // IBNE
-    {
-        uint8_t it = VIT(instr);
-        uint8_t is = VIS(instr);
-        int16_t imm = IMM11(instr);
-        if ((int16_t)readBranchVi(is) != (int16_t)readBranchVi(it))
-        {
-            uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-            m_state.branchPending = true;
-            m_state.branchTarget = target;
-            m_state.branchDelay = 1;
-        }
-        return;
-    }
-    case 0x2C: // IBLTZ
-    {
-        uint8_t is = VIS(instr);
-        int16_t imm = IMM11(instr);
-        if ((int16_t)readBranchVi(is) < 0)
-        {
-            uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-            m_state.branchPending = true;
-            m_state.branchTarget = target;
-            m_state.branchDelay = 1;
-        }
-        return;
-    }
-    case 0x2D: // IBGTZ
-    {
-        uint8_t is = VIS(instr);
-        int16_t imm = IMM11(instr);
-        if ((int16_t)readBranchVi(is) > 0)
-        {
-            uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-            m_state.branchPending = true;
-            m_state.branchTarget = target;
-            m_state.branchDelay = 1;
-        }
-        return;
-    }
-    case 0x2E: // IBLEZ
-    {
-        uint8_t is = VIS(instr);
-        int16_t imm = IMM11(instr);
-        if ((int16_t)readBranchVi(is) <= 0)
-        {
-            uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-            m_state.branchPending = true;
-            m_state.branchTarget = target;
-            m_state.branchDelay = 1;
-        }
-        return;
-    }
-    case 0x2F: // IBGEZ
-    {
-        uint8_t is = VIS(instr);
-        int16_t imm = IMM11(instr);
-        if ((int16_t)readBranchVi(is) >= 0)
-        {
-            uint32_t target = (m_state.pc + 8 + imm * 8) & pcMask;
-            m_state.branchPending = true;
-            m_state.branchTarget = target;
-            m_state.branchDelay = 1;
-        }
-        return;
-    }
-
-    case 0x40: // Lower1 / lower special. Bit31 set; low 6 bits select integer or special op.
-    {
-        const uint8_t funct = instr & 0x3Fu;
-        const uint8_t vfT = FT(instr);
-        const uint8_t vfS = FS(instr);
-        const uint8_t viT = VIT(instr);
-        const uint8_t viS = VIS(instr);
-        const uint8_t viD = VID(instr);
-        const uint8_t dest = (instr >> 21) & 0xF;
-
-        switch (funct)
-        {
-        case 0x30: // IADD
-            if (viD != 0)
-                m_state.vi[viD] = (int16_t)(m_state.vi[viS] + m_state.vi[viT]);
-            return;
-        case 0x31: // ISUB
-            if (viD != 0)
-                m_state.vi[viD] = (int16_t)(m_state.vi[viS] - m_state.vi[viT]);
-            return;
-        case 0x32: // IADDI
-        {
-            int16_t imm5 = (int16_t)((int32_t)((instr >> 6) & 0x1F) << 27 >> 27);
-            if (viT != 0)
-                m_state.vi[viT] = (int16_t)(m_state.vi[viS] + imm5);
-            return;
-        }
-        case 0x34: // IAND
-            if (viD != 0)
-                m_state.vi[viD] = m_state.vi[viS] & m_state.vi[viT];
-            return;
-        case 0x35: // IOR
-            if (viD != 0)
-                m_state.vi[viD] = m_state.vi[viS] | m_state.vi[viT];
-            return;
-
-        case 0x3C:
-        case 0x3D:
-        case 0x3E:
-        case 0x3F: // Lower1 special. Dobie decodes this as (instr & 3) | ((instr >> 4) & 0x7C).
-        {
-            const uint8_t funct2 = (uint8_t)((instr & 0x3u) | ((instr >> 4) & 0x7Cu));
-            switch (funct2)
-            {
-            case 0x30: // MOVE
-            {
-                float tmp[4];
-                std::memcpy(tmp, m_state.vf[vfS], 16);
-                applyDest(m_state.vf[vfT], tmp, dest);
-                return;
-            }
-            case 0x31: // MR32 (rotate right by 32 bits = shift xyzw -> yzwx)
-            {
-                float tmp[4] = {m_state.vf[vfS][1], m_state.vf[vfS][2], m_state.vf[vfS][3], m_state.vf[vfS][0]};
-                applyDest(m_state.vf[vfT], tmp, dest);
-                return;
-            }
-            case 0x34: // LQI (Load Quadword, post-increment)
-            {
-                uint32_t addr = ((uint32_t)(uint16_t)m_state.vi[viS]) * 16u;
-                addr &= (dataSize - 1);
-                if (addr + 16 <= dataSize)
-                {
-                    float tmp[4];
-                    std::memcpy(tmp, vuData + addr, 16);
-                    applyDest(m_state.vf[vfT], tmp, dest);
-                }
-                if (viS != 0)
-                    m_state.vi[viS] = (int16_t)(m_state.vi[viS] + 1);
-                return;
-            }
-            case 0x35: // SQI (Store Quadword, post-increment)
-            {
-                uint32_t addr = ((uint32_t)(uint16_t)m_state.vi[viT]) * 16u;
-                addr &= (dataSize - 1);
-                if (addr + 16 <= dataSize)
-                {
-                    uint32_t words[4]{};
-                    std::memcpy(words, m_state.vf[vfS], sizeof(words));
-                    queueStore(addr, words, dest);
-                }
-                if (viT != 0)
-                    m_state.vi[viT] = (int16_t)(m_state.vi[viT] + 1);
-                return;
-            }
-            case 0x36: // LQD (Load Quadword, pre-decrement)
-            {
-                if (viS != 0)
-                    m_state.vi[viS] = (int16_t)(m_state.vi[viS] - 1);
-                uint32_t addr = ((uint32_t)(uint16_t)m_state.vi[viS]) * 16u;
-                addr &= (dataSize - 1);
-                if (addr + 16 <= dataSize)
-                {
-                    float tmp[4];
-                    std::memcpy(tmp, vuData + addr, 16);
-                    applyDest(m_state.vf[vfT], tmp, dest);
-                }
-                return;
-            }
-            case 0x37: // SQD (Store Quadword, pre-decrement)
-            {
-                if (viT != 0)
-                    m_state.vi[viT] = (int16_t)(m_state.vi[viT] - 1);
-                uint32_t addr = ((uint32_t)(uint16_t)m_state.vi[viT]) * 16u;
-                addr &= (dataSize - 1);
-                if (addr + 16 <= dataSize)
-                {
-                    uint32_t words[4]{};
-                    std::memcpy(words, m_state.vf[vfS], sizeof(words));
-                    queueStore(addr, words, dest);
-                }
-                return;
-            }
-            case 0x38: // DIV
-            {
-                int fsf = (instr >> 21) & 0x3;
-                int ftf = (instr >> 23) & 0x3;
-                const float num = normalizeOperand(m_state.vf[vfS][fsf]);
-                const float den = normalizeOperand(m_state.vf[vfT][ftf]);
-                uint32_t statusDi = 0u;
-                float result = 0.0f;
-                if (den == 0.0f)
-                {
-                    statusDi = num == 0.0f ? 0x10u : 0x20u;
-                    result = std::signbit(num) != std::signbit(den)
-                                 ? -std::numeric_limits<float>::max()
-                                 : std::numeric_limits<float>::max();
-                }
-                else
-                {
-                    result = num / den;
-                }
-                uint32_t ignoredFlags = 0u;
-                result = normalizeResult(result, ignoredFlags);
-                queueQ(result, 7u, statusDi);
-                return;
-            }
-            case 0x39: // SQRT
-            {
-                int ftf = (instr >> 23) & 0x3;
-                const float val = normalizeOperand(m_state.vf[vfT][ftf]);
-                queueQ(std::sqrt(std::fabs(val)), 7u,
-                       val < 0.0f ? 0x10u : 0u);
-                return;
-            }
-            case 0x3A: // RSQRT
-            {
-                int fsf = (instr >> 21) & 0x3;
-                int ftf = (instr >> 23) & 0x3;
-                const float num = normalizeOperand(m_state.vf[vfS][fsf]);
-                const float radicand = normalizeOperand(m_state.vf[vfT][ftf]);
-                const float den = std::sqrt(std::fabs(radicand));
-                uint32_t statusDi = radicand < 0.0f ? 0x10u : 0u;
-                float result = 0.0f;
-                if (den != 0.0f)
-                    result = num / den;
-                else
-                {
-                    statusDi = num == 0.0f ? 0x10u : 0x20u;
-                    result = std::signbit(num)
-                                 ? -std::numeric_limits<float>::max()
-                                 : std::numeric_limits<float>::max();
-                }
-                uint32_t ignoredFlags = 0u;
-                result = normalizeResult(result, ignoredFlags);
-                queueQ(result, 13u, statusDi);
-                return;
-            }
-            case 0x3B: // WAITQ
-                return;
-            case 0x3C: // MTIR (Move To Integer Register)
-            {
-                // MTIR encodes a two-bit fsf component selector in bits
-                // 22:21. It is not a four-bit destination mask.
-                const uint32_t comp = (instr >> 21) & 0x3u;
-                uint32_t fval;
-                std::memcpy(&fval, &m_state.vf[vfS][comp], 4);
-                if (viT != 0)
-                    m_state.vi[viT] = (int32_t)(int16_t)(fval & 0xFFFF);
-                return;
-            }
-            case 0x3D: // MFIR (Move From Integer Register)
-            {
-                float result[4];
-                int32_t val = (int32_t)(int16_t)(m_state.vi[viS] & 0xFFFF);
-                std::memcpy(&result[0], &val, 4);
-                result[1] = result[0];
-                result[2] = result[0];
-                result[3] = result[0];
-                applyDest(m_state.vf[vfT], result, dest);
-                return;
-            }
-            case 0x3E: // ILWR - integer load word from address in VI[is]
-            {
-                uint32_t addr = ((uint32_t)(uint16_t)m_state.vi[viS]) * 16u;
-                addr &= (dataSize - 1);
-                if (addr + 16 <= dataSize)
-                {
-                    int comp = 0;
-                    if (dest & 0x8)
-                        comp = 0;
-                    else if (dest & 0x4)
-                        comp = 1;
-                    else if (dest & 0x2)
-                        comp = 2;
-                    else
-                        comp = 3;
-                    uint32_t v;
-                    std::memcpy(&v, vuData + addr + comp * 4, 4);
-                    if (viT != 0)
-                        m_state.vi[viT] = (int32_t)(int16_t)(v & 0xFFFF);
-                }
-                return;
-            }
-            case 0x3F: // ISWR - integer store word to address in VI[is]
-            {
-                uint32_t addr = ((uint32_t)(uint16_t)m_state.vi[viS]) * 16u;
-                addr &= (dataSize - 1);
-                if (addr + 16 <= dataSize)
-                {
-                    const uint32_t val =
-                        static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[viT] & 0xFFFF));
-                    const uint32_t words[4] = {val, val, val, val};
-                    queueStore(addr, words, dest);
-                }
-                return;
-            }
-            case 0x40: // RNEXT
-            {
-                const uint32_t x = (m_state.r >> 4) & 1u;
-                const uint32_t y = (m_state.r >> 22) & 1u;
-                m_state.r = ((m_state.r << 1) ^ x ^ y) & 0x007FFFFFu;
-                m_state.r |= 0x3F800000u;
-                float value = 0.0f;
-                std::memcpy(&value, &m_state.r, sizeof(value));
-                const float result[4] = {value, value, value, value};
-                applyDest(m_state.vf[vfT], result, dest);
-                return;
-            }
-            case 0x41: // RGET
-            {
-                float value = 0.0f;
-                std::memcpy(&value, &m_state.r, sizeof(value));
-                const float result[4] = {value, value, value, value};
-                applyDest(m_state.vf[vfT], result, dest);
-                return;
-            }
-            case 0x42: // RINIT
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                uint32_t bits = 0u;
-                std::memcpy(&bits, &m_state.vf[vfS][component], sizeof(bits));
-                m_state.r = 0x3F800000u | (bits & 0x007FFFFFu);
-                return;
-            }
-            case 0x43: // RXOR
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                uint32_t bits = 0u;
-                std::memcpy(&bits, &m_state.vf[vfS][component], sizeof(bits));
-                m_state.r = 0x3F800000u | ((m_state.r ^ bits) & 0x007FFFFFu);
-                return;
-            }
-            case 0x64: // MFP (Move From P register)
-            {
-                float result[4] = {m_state.p, m_state.p, m_state.p, m_state.p};
-                applyDest(m_state.vf[vfT], result, dest);
-                return;
-            }
-            case 0x68: // XTOP - move current VIF1 TOP into VI register
-            {
-                if (viT != 0)
-                    m_state.vi[viT] = (int32_t)(m_state.top & 0x3FFu);
-                return;
-            }
-            case 0x69: // XITOP - move current VIF1 ITOP into VI register
-            {
-                if (viT != 0)
-                    m_state.vi[viT] = (int32_t)(m_state.itop & 0x3FFu);
-                return;
-            }
-            case 0x6C: // XGKICK - send GIF packet from VU1 data memory
-                startXgkick(static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[viS])));
-                return;
-            case 0x70: // ESADD
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                queueP(x * x + y * y + z * z, 11u);
-                return;
-            }
-            case 0x71: // ERSADD
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                const float sum = x * x + y * y + z * z;
-                queueP(sum != 0.0f ? 1.0f / sum : sum, 18u);
-                return;
-            }
-            case 0x72: // ELENG
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                queueP(std::sqrt(x * x + y * y + z * z), 18u);
-                return;
-            }
-            case 0x73: // ERLENG
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                const float len = std::sqrt(x * x + y * y + z * z);
-                queueP(len != 0.0f ? 1.0f / len : len, 24u);
-                return;
-            }
-            case 0x74: // EATANxy
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float y = normalizeOperand(m_state.vf[vfS][1]);
-                queueP(x != 0.0f ? vuEatan(y / x) : 0.0f, 54u);
-                return;
-            }
-            case 0x75: // EATANxz
-            {
-                const float x = normalizeOperand(m_state.vf[vfS][0]);
-                const float z = normalizeOperand(m_state.vf[vfS][2]);
-                queueP(x != 0.0f ? vuEatan(z / x) : 0.0f, 54u);
-                return;
-            }
-            case 0x76: // ESUM
-            {
-                float sum = 0.0f;
-                for (uint32_t component = 0; component < 4u; ++component)
-                    sum += normalizeOperand(m_state.vf[vfS][component]);
-                queueP(sum, 12u);
-                return;
-            }
-            // EFU sub-opcode = (bits 6-10 << 2) | (bits 0-1), matching PCSX2 LowerOP_T3_xx (indices 0x1C-0x1F):
-            // ESADD 70, ERSADD 71, ELENG 72, ERLENG 73, EATANxy 74, EATANxz 75, ESUM 76, (77 invalid), ESQRT 78, ERSQRT 79,
-            // ERCPR 7A, WAITP 7B, ESIN 7C, EATAN 7D, EEXP 7E.
-            case 0x79: // ERSQRT
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                float result = value;
-                if (result >= 0.0f)
-                {
-                    result = std::sqrt(result);
-                    if (result != 0.0f)
-                        result = 1.0f / result;
-                }
-                queueP(result, 18u);
-                return;
-            }
-            case 0x78: // ESQRT
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                queueP(value >= 0.0f ? std::sqrt(value) : value, 12u);
-                return;
-            }
-            case 0x7C: // ESIN
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                queueP(vuEsin(value), 29u);
-                return;
-            }
-            case 0x7A: // ERCPR
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                const float value = normalizeOperand(m_state.vf[vfS][component]);
-                queueP(value != 0.0f ? 1.0f / value : value, 12u);
-                return;
-            }
-            case 0x7B: // WAITP
-                return;
-            case 0x7D: // EATAN
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                queueP(vuEatan(normalizeOperand(m_state.vf[vfS][component])), 54u);
-                return;
-            }
-            case 0x7E: // EEXP
-            {
-                const uint32_t component = (instr >> 21) & 3u;
-                queueP(vuEexp(normalizeOperand(m_state.vf[vfS][component])), 44u);
-                return;
-            }
-            default:
-                reportReservedInstruction(false, instr);
-                return;
-            }
-        }
-        default:
-            reportReservedInstruction(false, instr);
-            return;
-        }
-    }
+    case 0x40:
+        break;
     default:
-        reportReservedInstruction(false, instr);
+        pair.flags |= VuPairReservedLower;
+        return;
+    }
+
+    const uint32_t low = instruction & 0x3Fu;
+    if (low < 0x3Cu)
+    {
+        readsVi(viS);
+        switch (low)
+        {
+        case 0x30:
+            pair.lower = iadd;
+            break;
+        case 0x31:
+            pair.lower = isub;
+            break;
+        case 0x32: // IADDI
+            pair.lower = iaddImmediate;
+            pair.immediate = static_cast<int32_t>(d << 27) >> 27;
+            writesVi(viT, true);
+            return;
+        case 0x34:
+            pair.lower = iand;
+            break;
+        case 0x35:
+            pair.lower = ior;
+            break;
+        default:
+            pair.flags |= VuPairReservedLower;
+            return;
+        }
+        readsVi(viT);
+        writesVi(viD, true);
+        return;
+    }
+
+    const uint32_t special = vuSpecial(instruction);
+    const auto needsVu1 = [&]()
+    {
+        if (!vu1)
+            pair.flags |= VuPairReservedLower;
+        return vu1;
+    };
+    switch (special)
+    {
+    case 0x30:
+        pair.lower = moveVf;
+        readsVf(s, lanes);
+        writesVf();
+        return;
+    case 0x31:
+        pair.lower = mr32;
+        readsVf(s, 15u);
+        writesVf();
+        return;
+    case 0x34:
+    case 0x36:
+        pair.lower = special == 0x34u ? lqi : lqd;
+        readsVi(viS);
+        writesVi(viS, true);
+        writesVf();
+        return;
+    case 0x35:
+    case 0x37:
+        pair.lower = special == 0x35u ? sqi : sqd;
+        readsVi(viT);
+        writesVi(viT, true);
+        readsVf(s, lanes);
+        return;
+    case 0x38:
+    case 0x3A:
+        pair.lower = special == 0x38u ? divide : reciprocalRoot;
+        pair.flags |= VuPairDivider;
+        readsVf(s, 1u << laneS);
+        readsVf(t, 1u << laneT);
+        pair.lowerS = static_cast<uint16_t>(vuOffset(s) + laneS * 4u);
+        pair.lowerT = static_cast<uint16_t>(vuOffset(t) + laneT * 4u);
+        return;
+    case 0x39:
+        pair.lower = squareRoot;
+        pair.flags |= VuPairDivider;
+        readsVf(t, 1u << laneT);
+        pair.lowerT = static_cast<uint16_t>(vuOffset(t) + laneT * 4u);
+        return;
+    case 0x3B: // WAITQ
+        pair.flags |= VuPairDivider;
+        return;
+    case 0x3C:
+        pair.lower = mtir;
+        readsVf(s, 1u << laneS);
+        pair.lowerS = static_cast<uint16_t>(vuOffset(s) + laneS * 4u);
+        writesVi(viT, true);
+        return;
+    case 0x3D:
+        pair.lower = mfir;
+        readsVi(viS);
+        writesVf();
+        return;
+    case 0x3E: // ILWR
+        pair.lower = ilw;
+        readsVi(viS);
+        loadsVi();
+        return;
+    case 0x3F: // ISWR
+        pair.lower = isw;
+        readsVi(viS);
+        readsVi(viT);
+        return;
+    case 0x40:
+    case 0x41:
+        pair.lower = special == 0x40u ? rnext : rget;
+        writesVf();
+        return;
+    case 0x42:
+    case 0x43:
+        pair.lower = special == 0x42u ? rinit : rxor;
+        readsVf(s, 1u << laneS);
+        pair.lowerS = static_cast<uint16_t>(vuOffset(s) + laneS * 4u);
+        return;
+    case 0x64:
+        if (needsVu1())
+        {
+            pair.lower = mfp;
+            writesVf();
+        }
+        return;
+    case 0x68:
+    case 0x69:
+        pair.lower = special == 0x68u ? xtop : xitop;
+        return;
+    case 0x6C:
+        if (needsVu1())
+        {
+            pair.lower = xgkick;
+            pair.flags |= VuPairKick;
+            readsVi(viS);
+        }
+        return;
+    case 0x7B:
+        if (needsVu1())
+            pair.flags |= VuPairWaitP;
+        return;
+    default:
         break;
     }
+
+    if (special < 0x70u || ElementaryFunctions[special - 0x70u].handler == nullptr)
+    {
+        pair.flags |= VuPairReservedLower;
+        return;
+    }
+    if (!needsVu1())
+        return;
+    const ElementaryFunction &function = ElementaryFunctions[special - 0x70u];
+    pair.lower = function.handler;
+    pair.flags |= VuPairElementary;
+    readsVf(s, function.lanes != 0u ? function.lanes : 1u << laneS);
+    if (function.lanes == 0u)
+        pair.lowerS = static_cast<uint16_t>(vuOffset(s) + laneS * 4u);
 }

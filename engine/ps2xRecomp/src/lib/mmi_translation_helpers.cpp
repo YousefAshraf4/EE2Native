@@ -458,7 +458,7 @@ namespace ps2recomp
         uint8_t rs = inst.rs;
         uint8_t rt = inst.rt;
         // QFSRV semantics are centralized in runtime macro helpers.
-        return fmt::format("SET_GPR_VEC(ctx, {}, PS2_QFSRV(GPR_VEC(ctx, {}), GPR_VEC(ctx, {}), ctx->sa & 0x7F));",
+        return fmt::format("SET_GPR_VEC(ctx, {}, PS2_QFSRV(GPR_VEC(ctx, {}), GPR_VEC(ctx, {}), ctx->sa));",
                            rd, rs, rt);
     }
 

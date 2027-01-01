@@ -1,4 +1,5 @@
 """Builds the recompilation engine in ../engine and installs the m2c decompiler and rabbitizer."""
+import hashlib
 import os
 import re
 import shutil
@@ -37,6 +38,35 @@ def find_tool(name):
         if path.is_file():
             return path
     return None
+
+
+def _tool_sources():
+    """A short text that changes with the source of the recompiler."""
+    total = hashlib.sha256()
+    for part in ("ps2xAnalyzer", "ps2xRecomp"):
+        for path in sorted((ENGINE / part).rglob("*")):
+            if path.suffix in (".cpp", ".h", ".inc", ".json", ".txt"):
+                total.update(path.relative_to(ENGINE).as_posix().encode())
+                total.update(path.read_bytes())
+    return total.hexdigest()
+
+
+def _build_tools(job):
+    cmake_configure(job, ENGINE, TOOLS_BUILD, [*cmake_options(), "-DPS2X_BUILD_RUNTIME=OFF"],
+                    "CMake could not prepare the recompiler. The lines above say why.")
+    job.run(["cmake", "--build", TOOLS_BUILD, "--config", "Release", "--parallel", "--target", "ps2_analyzer",
+             "ps2_recomp"], fail="The recompiler did not compile. The lines above say why.")
+    (TOOLS_BUILD / "ee2n-sources.txt").write_text(_tool_sources(), encoding="utf-8")
+
+
+def refresh(job):
+    """Builds the recompiler again when EE2Native was updated since."""
+    if not find_tool("ps2_analyzer") or not find_tool("ps2_recomp"):
+        raise JobError("Run setup first: the recompiler is not built yet.")
+    stamp = TOOLS_BUILD / "ee2n-sources.txt"
+    if not stamp.is_file() or stamp.read_text(encoding="utf-8") != _tool_sources():
+        job.say("Building the recompiler again, because EE2Native was updated")
+        _build_tools(job)
 
 
 def _version(command):
@@ -170,7 +200,9 @@ def _fetch(job, url, commit, folder, name):
 
 
 def cmake_options():
+    # Downloaded libraries stay as they are: a later build must work without a network.
     options = ["-DCMAKE_BUILD_TYPE=Release", f"-DFETCHCONTENT_BASE_DIR={DEPS.as_posix()}",
+               "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
                "-DPS2X_BUILD_TEST=OFF", "-DPS2X_BUILD_STUDIO=OFF"]
     if shutil.which("ninja") and (os.name != "nt" or shutil.which("cl")):
         options += ["-G", "Ninja"]
@@ -224,10 +256,7 @@ def setup(job):
     _fetch(job, *M2C, M2C_DIR, "m2c")
 
     job.say("Building the recompiler (a few minutes the first time)")
-    cmake_configure(job, ENGINE, TOOLS_BUILD, [*cmake_options(), "-DPS2X_BUILD_RUNTIME=OFF"],
-                    "CMake could not prepare the recompiler. The lines above say why.")
-    job.run(["cmake", "--build", TOOLS_BUILD, "--config", "Release", "--parallel", "--target", "ps2_analyzer",
-             "ps2_recomp"], fail="The recompiler did not compile. The lines above say why.")
+    _build_tools(job)
     if not ready():
         raise JobError("Setup ended, but a part is still missing: " +
                        ", ".join(k for k, v in status().items() if v is False) + ".")

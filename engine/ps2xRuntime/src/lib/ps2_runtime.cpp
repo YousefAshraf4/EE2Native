@@ -94,7 +94,12 @@ namespace
     constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
     constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
     constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
-    constexpr uint32_t kGuestHeapHardLimit = 0x01F00000u;
+    constexpr uint32_t kGuestHeapHardLimit = PS2_RAM_SIZE;
+    // Where the heap of a program ends that never calls SetupHeap: room for its main stack at the top of memory.
+    constexpr uint32_t kGuestHeapDefaultLimit = 0x01F00000u;
+    // Stacks for interrupt handlers and callbacks, in the kernel's memory (see kRpcPacketPoolBase for the rest of it).
+    constexpr uint32_t kCallbackStackFloor = 0x00080000u;
+    constexpr uint32_t kCallbackStackTop = 0x000D0000u;
 
     constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
     constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
@@ -279,6 +284,18 @@ namespace
 
         ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
         ctx->vi[0] = 0;
+    }
+
+    // A frame has about five million cycles. A program that runs for longer waits for something that will not come,
+    // since the game's code stands still meanwhile.
+    constexpr uint32_t MaxVuCycles = 8u * 1024u * 1024u;
+
+    void reportEndlessVuProgram(int unit, uint32_t startPC)
+    {
+        static std::atomic<int> reports{0};
+        if (reports.fetch_add(1) < 8)
+            RUNTIME_ERROR("[VU" << unit << "] the program at 0x" << std::hex << startPC << std::dec
+                                << " did not end and was stopped\n");
     }
 
     void raiseCop0Exception(R5900Context *ctx, uint32_t exceptionCode, bool tlbRefill = false)
@@ -569,9 +586,6 @@ PS2Runtime::PS2Runtime()
 
     // R0 is always zero in MIPS
     m_cpuContext.r[0] = _mm_set1_epi32(0);
-    m_cpuContext.vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
-    m_cpuContext.vu0_q = 1.0f;
-    m_cpuContext.vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
 
     // Stack pointer (SP) and global pointer (GP) will be set by the loaded ELF
 
@@ -579,11 +593,10 @@ PS2Runtime::PS2Runtime()
     m_guestHeapBlocks.clear();
     m_guestHeapBase = kGuestHeapDefaultBase;
     m_guestHeapEnd = kGuestHeapDefaultBase;
-    m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+    m_guestHeapLimit = kGuestHeapDefaultLimit;
     m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
     m_guestHeapConfigured = false;
-    m_asyncCallbackStackFloor = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-    m_asyncCallbackStackTop = PS2_RAM_SIZE;
+    m_asyncCallbackStackTop = kCallbackStackTop;
 }
 
 void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
@@ -756,9 +769,12 @@ bool PS2Runtime::syncCoreSubsystems()
                                  { runVu1(startPC, top, itop, false); });
     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                  { runVu1(0u, top, itop, true); });
+    m_memory.setVu0ProgramCallback([this](uint32_t startPC, uint32_t itop, bool resume)
+                                   { runVu0FromVif(startPC, itop, resume); });
     resetIop();
     m_vu0.reset();
     m_vu1.reset();
+    m_vu0.setRegistersAt4000(&m_vu1.state());
 
     m_boundRdram = rdram;
     m_boundGSVram = gsVram;
@@ -1019,18 +1035,11 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
         std::lock_guard<std::mutex> lock(m_guestHeapMutex);
         if (!m_guestHeapConfigured)
         {
-            const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-            m_guestHeapSuggestedBase = std::min(suggestedHeapBase, hardLimit);
+            m_guestHeapSuggestedBase = std::min(suggestedHeapBase, kGuestHeapDefaultLimit);
             m_guestHeapBase = m_guestHeapSuggestedBase;
             m_guestHeapEnd = m_guestHeapSuggestedBase;
-            m_guestHeapLimit = hardLimit;
+            m_guestHeapLimit = kGuestHeapDefaultLimit;
         }
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
-        const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-        m_asyncCallbackStackFloor = std::min(std::max(hardLimit, suggestedHeapBase), PS2_RAM_SIZE);
-        m_asyncCallbackStackTop = PS2_RAM_SIZE;
     }
 
     LoadedModule module;
@@ -1059,6 +1068,11 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
     }
 
     m_iopSubsystem->reset();
+
+    if (m_translatedCode.empty())
+        rememberCode();
+    else
+        refreshCode(); // another program than the translated one
 
     ps2_game_overrides::applyMatching(*this,
                                       elfPath,
@@ -1158,6 +1172,7 @@ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
     }
 
     g_ps2RecompiledFunctionTable[slot] = func;
+    m_replacedFunctions.insert(address);
     return true;
 }
 
@@ -1166,10 +1181,146 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
     return replaceFunction(address, func);
 }
 
-bool PS2Runtime::hasFunction(uint32_t address) const
+bool PS2Runtime::hasRecompiledFunction(uint32_t address) const
 {
     uint32_t slot = 0u;
     return generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr;
+}
+
+bool PS2Runtime::hasFunction(uint32_t address) const
+{
+    return hasRecompiledFunction(address) || canInterpret(address);
+}
+
+void PS2Runtime::rememberCode()
+{
+    m_staleFunctions.clear();
+    const uint32_t base = g_ps2RecompiledFunctionTableBase;
+    const uint32_t end = std::min(g_ps2RecompiledFunctionTableEnd, base + g_ps2RecompiledFunctionTableSlotCount * 4u);
+    if (g_ps2RecompiledFunctionTableSlotCount == 0u || base >= end || end > PS2_RAM_SIZE)
+    {
+        m_translatedCode.clear();
+        return;
+    }
+    const uint8_t *code = m_memory.getRDRAM() + base;
+    m_translatedCode.assign(code, code + (end - base));
+}
+
+void PS2Runtime::refreshCode()
+{
+    const uint32_t size = static_cast<uint32_t>(m_translatedCode.size());
+    if (size == 0u)
+        return;
+    const uint8_t *now = m_memory.getRDRAM() + g_ps2RecompiledFunctionTableBase;
+    if (m_staleFunctions.empty() && std::memcmp(now, m_translatedCode.data(), size) == 0)
+        return;
+
+    for (const auto &[slot, function] : m_staleFunctions)
+        g_ps2RecompiledFunctionTable[slot] = function;
+    m_staleFunctions.clear();
+
+    const uint32_t slots = size / 4u;
+    const auto changed = [&](uint32_t slot)
+    { return std::memcmp(now + slot * 4u, m_translatedCode.data() + slot * 4u, 4u) != 0; };
+    uint32_t functions = 0u;
+    for (uint32_t slot = 0u; slot < slots; ++slot)
+    {
+        if ((slot & 0x3FFu) == 0u && slot + 0x400u <= slots &&
+            std::memcmp(now + slot * 4u, m_translatedCode.data() + slot * 4u, 0x1000u) == 0)
+        {
+            slot += 0x3FFu;
+            continue;
+        }
+        if (!changed(slot))
+            continue;
+        // The entry before the change belongs to the changed function. All its entries have the same target.
+        uint32_t owner = slot;
+        while (owner > 0u && g_ps2RecompiledFunctionTable[owner] == nullptr)
+            --owner;
+        const RecompiledFunction function = g_ps2RecompiledFunctionTable[owner];
+        if (function == nullptr)
+            continue;
+        const auto retire = [&](uint32_t at)
+        {
+            if (g_ps2RecompiledFunctionTable[at] == function)
+            {
+                m_staleFunctions.emplace_back(at, function);
+                g_ps2RecompiledFunctionTable[at] = nullptr;
+            }
+        };
+        constexpr uint32_t kLongest = 0x10000u;
+        for (uint32_t at = owner + 1u; at-- > 0u && owner - at < kLongest;)
+        {
+            if (g_ps2RecompiledFunctionTable[at] != nullptr && g_ps2RecompiledFunctionTable[at] != function)
+                break;
+            retire(at);
+        }
+        for (uint32_t at = owner + 1u; at < slots && at - owner < kLongest; ++at)
+        {
+            if (g_ps2RecompiledFunctionTable[at] != nullptr && g_ps2RecompiledFunctionTable[at] != function)
+                break;
+            retire(at);
+        }
+        ++functions;
+    }
+    if (functions != 0u && !m_reportedChangedCode)
+    {
+        m_reportedChangedCode = true;
+        std::cerr << "[code] the game replaced the code of " << functions
+                  << " functions; they run in the interpreter" << std::endl;
+    }
+}
+
+bool PS2Runtime::cop0Condition()
+{
+    // True once every DMA channel chosen in D_PCR has finished.
+    const uint32_t chosen = m_memory.readIORegister(0x1000E020u) & 0x3FFu;
+    const uint32_t finished = m_memory.readIORegister(0x1000E010u) & 0x3FFu;
+    return (chosen & ~finished) == 0u;
+}
+
+uint32_t PS2Runtime::readCop0Count()
+{
+    return static_cast<uint32_t>(eeScheduler().readCycle()) + m_cop0CountOffset;
+}
+
+void PS2Runtime::writeCop0Count(uint32_t value)
+{
+    m_cop0CountOffset = value - static_cast<uint32_t>(eeScheduler().readCycle());
+}
+
+void PS2Runtime::updatePerformanceCounters()
+{
+    const uint64_t now = eeScheduler().readCycle();
+    const uint64_t elapsed = now - m_performanceSince;
+    m_performanceSince = now;
+    if ((m_performanceControl & 0x80000000u) == 0u)
+        return;
+    for (uint32_t counter = 0u; counter < 2u; ++counter)
+    {
+        // Each counter has the processor modes in which it counts, and an event. Only the event "processor
+        // cycle" is known here; the others are about the pipeline and the caches.
+        const uint32_t control = m_performanceControl >> (counter * 10u);
+        if ((control & 0x1Eu) != 0u && ((control >> 5u) & 0x1Fu) == 1u)
+            m_performanceCounters[counter] += static_cast<uint32_t>(elapsed);
+    }
+}
+
+uint32_t PS2Runtime::readPerformance(uint32_t selector)
+{
+    if ((selector & 1u) == 0u)
+        return m_performanceControl;
+    updatePerformanceCounters();
+    return m_performanceCounters[(selector >> 1u) & 1u];
+}
+
+void PS2Runtime::writePerformance(uint32_t selector, uint32_t value)
+{
+    updatePerformanceCounters();
+    if ((selector & 1u) != 0u)
+        m_performanceCounters[(selector >> 1u) & 1u] = value;
+    else if (((selector >> 1u) & 0x1Fu) == 0u)
+        m_performanceControl = value & 0x800FFBFEu;
 }
 
 const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
@@ -1191,6 +1342,8 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
     }
 }
 
+bool ps2InterpretsEverything(); // in ps2_interpreter.cpp
+
 PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
 {
     pushDispatchPc(address);
@@ -1199,10 +1352,23 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
     if (generatedFunctionTableSlot(address, slot))
     {
         RecompiledFunction fn = g_ps2RecompiledFunctionTable[slot];
-        if (fn != nullptr)
+        if (fn != nullptr && (!ps2InterpretsEverything() || m_replacedFunctions.contains(address) || !canInterpret(address)))
         {
             return fn;
         }
+    }
+    if (canInterpret(address))
+    {
+        if (m_interpretedEntries.size() < 256u && m_interpretedEntries.insert(address).second)
+        {
+            // The same code as at the start means that the recompiler did not see a function here.
+            const uint32_t offset = address - g_ps2RecompiledFunctionTableBase;
+            const bool missed = address >= g_ps2RecompiledFunctionTableBase && offset + 4u <= m_translatedCode.size() &&
+                                std::memcmp(m_memory.getRDRAM() + address, m_translatedCode.data() + offset, 4u) == 0;
+            std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec
+                      << (missed ? ", not translated" : ", loaded by the game") << std::endl;
+        }
+        return &PS2Runtime::interpret;
     }
 
     std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
@@ -1465,7 +1631,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    if (ctx->pc == entryPc)
+    if (ctx->pc == entryPc && isReplaced(entryPc))
     {
         ctx->pc = fallthroughPc;
     }
@@ -1504,7 +1670,9 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
     m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
                   vu0Data, PS2_VU0_DATA_SIZE,
                   m_gs, &m_memory,
-                  startPC, 0u, ctx->vu0_itop, 4096);
+                  startPC, 0u, ctx->vu0_itop, MaxVuCycles);
+    if (!m_vu0.ended())
+        reportEndlessVuProgram(0, startPC);
     copyVu0StateToContext(m_vu0.state(), ctx);
 }
 
@@ -1517,13 +1685,25 @@ void PS2Runtime::runVu1(uint32_t startPC, uint32_t top, uint32_t itop, bool resu
     m_vu1.state().tBitEnabled = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
     if (resume)
         m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                     m_gs, &m_memory, top, itop, 65536);
+                     m_gs, &m_memory, top, itop, MaxVuCycles);
     else
         m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                      m_gs, &m_memory, startPC, top, itop, 65536);
+                      m_gs, &m_memory, startPC, top, itop, MaxVuCycles);
+    if (!m_vu1.ended())
+        reportEndlessVuProgram(1, startPC);
     cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
                                (m_vu1.state().stoppedByT ? 0x0400u : 0u);
+}
+
+void PS2Runtime::runVu0FromVif(uint32_t startPC, uint32_t itop, bool resume)
+{
+    // The registers of VU0 are the ones that the running thread uses as COP2.
+    R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+    if (!cpuContext)
+        cpuContext = &m_cpuContext;
+    cpuContext->vu0_itop = itop;
+    executeVU0Microprogram(m_memory.getRDRAM(), cpuContext, (resume ? cpuContext->vu0_tpc : startPC) & (PS2_VU0_CODE_SIZE - 1u));
 }
 
 void PS2Runtime::vu1StartMicroProgram(uint32_t address)
@@ -1574,6 +1754,10 @@ void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
     for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
     {
         ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
+    }
+    for (uint32_t cause : m_memory.consumeRaisedIntcCauses())
+    {
+        eeScheduler().dispatchIrq(false, cause);
     }
 }
 
@@ -1708,18 +1892,12 @@ uint32_t PS2Runtime::clampGuestHeapBase(uint32_t guestBase) const
     {
         normalized &= PS2_RAM_MASK;
     }
-    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-    return std::min(normalized, hardLimit);
+    return std::min(normalized, kGuestHeapHardLimit);
 }
 
 uint32_t PS2Runtime::clampGuestHeapLimit(uint32_t guestLimit) const
 {
-    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-    if (guestLimit == 0u || guestLimit > hardLimit)
-    {
-        return hardLimit;
-    }
-    return guestLimit;
+    return guestLimit == 0u ? kGuestHeapDefaultLimit : std::min(guestLimit, kGuestHeapHardLimit);
 }
 
 void PS2Runtime::resetGuestHeapLocked(uint32_t guestBase, uint32_t guestLimit)
@@ -2077,10 +2255,6 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
 
     std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
     uint32_t top = m_asyncCallbackStackTop;
-    if (top > PS2_RAM_SIZE)
-    {
-        top = PS2_RAM_SIZE;
-    }
     top &= ~(kGuestHeapDefaultAlignment - 1u);
 
     if (top <= allocSize)
@@ -2090,30 +2264,13 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
 
     uint32_t base = top - allocSize;
     base &= ~(normalizedAlignment - 1u);
-    if (base < m_asyncCallbackStackFloor || base >= top)
+    if (base < kCallbackStackFloor || base >= top)
     {
         return 0u;
     }
 
     m_asyncCallbackStackTop = base;
     return top - 0x10u;
-}
-
-void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
-{
-    std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
-    if (end <= m_asyncCallbackStackFloor || base >= m_asyncCallbackStackTop)
-    {
-        return;
-    }
-    if (base < m_asyncCallbackStackFloor)
-    {
-        std::cerr << "[runtime] stack range 0x" << std::hex << base << "-0x" << end
-                  << " covers the async callback stack area starting at 0x" << m_asyncCallbackStackFloor
-                  << std::dec << "; callbacks may corrupt it" << std::endl;
-        return;
-    }
-    m_asyncCallbackStackTop = base & ~(kGuestHeapDefaultAlignment - 1u);
 }
 
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
@@ -2227,6 +2384,7 @@ void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
     try
     {
         m_memory.write64(vaddr, value);
+        drainCompletedDmacHandlers(rdram);
     }
     catch (const std::exception &)
     {
@@ -2242,6 +2400,7 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
     try
     {
         m_memory.write128(vaddr, value);
+        drainCompletedDmacHandlers(rdram);
     }
     catch (const std::exception &)
     {

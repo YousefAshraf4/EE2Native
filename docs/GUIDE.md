@@ -2,7 +2,7 @@
 
 This guide takes you from a PlayStation 2 disc image to a program that runs on your PC, then shows how to read and change the game's code.
 
-EE2Native is a command line tool for now. You type a command, it does one step and tells you what happened. A window for the same steps is being made.
+EE2Native opens as a page in your browser. The page comes from your own computer and nothing leaves it. Every step also exists as a command, for people who prefer to type or want to write scripts.
 
 - [1. Install it](#1-install-it)
 - [2. Make your first port](#2-make-your-first-port)
@@ -40,76 +40,75 @@ sudo apt install python3 python3-pip git cmake g++ ninja-build libgl-dev libx11-
 ```
 git clone https://github.com/YousefAshraf4/EE2Native.git
 cd EE2Native
-python ee2native.py doctor
-python ee2native.py setup
+python ee2native.py
 ```
 
-`doctor` lists what your computer has. If something is missing, it shows the command that installs it. `setup` builds the recompiler and installs the decompiler. It takes a few minutes and you do it once.
+On Windows you can double-click `EE2Native.bat` instead of typing the last line. Your browser opens with a list of what your computer has. If something is missing, the list shows the command that installs it. Then press **Set up EE2Native**. It builds the recompiler and installs the decompiler, which takes several minutes, and you do it once.
+
+Keep the black window open while you work: it is the program behind the page.
 
 > On Linux and macOS, type `python3` where this guide says `python`.
 
 Without Git you can also press **Code**, then **Download ZIP** on the GitHub page and unpack it. The setup itself still needs Git.
 
+As commands, these two steps are `python ee2native.py doctor` and `python ee2native.py setup`.
+
 ## 2. Make your first port
 
 You need an image of a disc you own, as an `.iso` file. The `.bin` file of a CD game works too. Unpack `.chd`, `.cso`, `.zip` and `.7z` files first.
 
-**Create the project and build it:**
+On the first page, press **Choose file** and pick the image. Give the port a name and press **Make the port**.
+
+EE2Native copies the files from the disc, finds the game's main program and its functions, translates them to C++ and compiles the result. The log at the bottom shows what it is doing. The first build also compiles the PS2 runtime, so it takes longer than later ones. A large game can take a long time. You can also choose a folder with the disc's files, or a single PS2 program (`.elf`).
+
+![The page of a port, with its four steps and the picture of the last run](window.png)
+
+When it is built:
+
+- **Play** starts the port in its own window.
+- **Test and fix** runs the port for 20 seconds at a time, reads what went wrong, applies a fix that is safe to try and starts again, up to 12 times. It stops when the port shows a picture or when it has no more fixes to try. It takes a fix back if it did not help.
+
+The same with commands:
 
 ```
 python ee2native.py new "C:\Games\My Game.iso" --name "My Game" --make
-```
-
-This copies the files from the disc, finds the game's main program and its functions, translates them to C++ and compiles the result. The first build also compiles the PS2 runtime, so it takes longer than later ones. A large game can take a long time.
-
-The last line shows the project's short name, here `my-game`. Every other command uses that name. `python ee2native.py list` shows it again.
-
-You can also give `new` a folder with the disc's files, or a single PS2 program (`.elf`).
-
-**Run it:**
-
-```
 python ee2native.py run my-game
-```
-
-**Let the tool look for fixes:**
-
-```
 python ee2native.py autofix my-game
 ```
 
-`autofix` runs the port for 20 seconds at a time, reads what went wrong, applies a fix that is safe to try and starts again, up to 12 times. It stops when the port shows a picture or when it has no more fixes to try. It takes a fix back if it did not help.
+The last line that `new` prints shows the project's short name, here `my-game`. Every other command uses that name, and `python ee2native.py list` shows it again.
 
-This is what the cube example of the free PS2 development kit looks like as a PC program after `autofix`:
+This is what the cube example of the free PS2 development kit looks like as a PC program:
 
 ![A blue cube face on a black background](cube.png)
 
 ## 3. When the port does not work yet
 
-Most games need work before they play. After each run, the tool lists the problems it found.
+Most games need work before they play. After each run, the **Problems** page lists what went wrong, with a button for each fix that is worth a try. The commands `run` and `autofix` print the same list.
 
 | The tool says | What it means | What to do |
 | --- | --- | --- |
-| Code at 0x… was not translated | The recompiler missed a place where the game jumps to. | `fix my-game entry 0x…`, then `make my-game` |
-| The port waits in *function* | The game waits for something that does not answer. | `fix my-game ret0 0x…` skips that function |
-| *Name* is not supported yet | The game calls a PS2 library function that the engine does not have. | `fix my-game ret0 0x…` answers 0, `ret1` answers 1 |
-| Jump out of the program | The game loads more code from the disc, or an earlier problem left a bad pointer. | Look at the other problems first |
+| Code at 0x… runs slowly | The recompiler missed a place where the game jumps to. The port interprets that code, which works but is slow. | **Add this entry point**, then **Build again** |
+| The port waits in *function* | The game waits for something that does not answer. | **Skip** that function |
+| *Name* is not supported yet | The game calls a PS2 library function that the engine does not have. | Skip it with the answer 0, or 1 |
+| The game loads more code while it runs | Part of the game's program comes from another file on the disc. The port interprets it. | Nothing: it works, but slower than the rest |
+| Jump out of the program | An earlier problem probably left a bad pointer. | Look at the other problems first |
 | No answer from sound/input processor service | The game talks to the PS2's second processor and gets no reply. | Skip the function that asks, if the port waits there |
 | The game reads the disc directly | It needs the whole disc image. | Create the project from the `.iso`, not from a folder |
 
-There are five kinds of fix:
+There are five kinds of fix. The **Changes** page lists the ones you use, and takes them back. As commands:
 
 | Fix | Effect |
 | --- | --- |
 | `ret0` | The function does nothing and answers 0. |
 | `ret1` | The function does nothing and answers 1. |
 | `reta0` | The function does nothing and answers its first argument. |
-| `bind` | The engine's own version of a PS2 library function runs instead. Give its name: `fix my-game bind 0x0010D700 sceCdRead` |
+| `bind` | The engine's own version of a PS2 library function runs instead. Give its name: `python ee2native.py fix my-game bind 0x0010D700 sceCdRead` |
 | `entry` | The recompiler treats the address as a place where code starts. Run `make` afterwards. |
 
 All except `entry` work the next time the port starts, without a new build.
 
-If the game has no names for its functions, import them from [Ghidra](https://ghidra-sre.org/). Run the script `ExportPS2Functions.java` from the `engine` folder there, then:
+If the game has no names for its functions, import them from [Ghidra](https://ghidra-sre.org/). Run the script `ExportPS2Functions.java` from the `engine` folder there, then press **Import list** on the **Changes** page and build again, or type:
 
 ```
 python ee2native.py map my-game functions.csv
@@ -118,50 +117,37 @@ python ee2native.py make my-game
 
 ## 4. Read the game's code
 
+The **Code** page lists every function. Choose one to read it as C, as assembly, or as the C++ that the port runs. The names in the code are links. Next to it are the functions that call it, the ones it calls and the text it uses.
+
+![A function as C, with the list of functions and its callers](code.png)
+
+The **Text** page lists the text in the program. It is a good place to start: search for a word you see in the game, open the function that uses it, and follow its callers from there.
+
+When you know what a function does, click its name and type a new one. The new name shows everywhere, and after the next build in the C++ code too. There is also a place for a note.
+
+As commands:
+
 ```
 python ee2native.py functions my-game              # every function: address, size, name
 python ee2native.py functions my-game draw         # only names with "draw"
 python ee2native.py strings my-game "game over"    # text, and the functions that use it
-python ee2native.py callers my-game 0x00100310     # what calls this function
-python ee2native.py c my-game 0x00100310           # the function as C
+python ee2native.py callers my-game draw_cube      # what calls this function
+python ee2native.py c my-game draw_cube            # the function as C
 python ee2native.py asm my-game 0x00100310         # the function as assembly
-```
-
-Text is a good place to start. Search for a word you see in the game, look at the function that uses it, and follow its callers from there.
-
-When you know what a function does, give it a name:
-
-```
 python ee2native.py rename my-game 0x00100310 drawCube
 ```
 
-The name then shows in every command, and after the next `make` in the translated C++ code too.
+A function can be given by its name or by its address.
 
-To get C and assembly files of every function at once:
-
-```
-python ee2native.py decompile my-game
-```
+To get C and assembly files of every function at once, press **Write all code to files** on the **Port** page, or type `python ee2native.py decompile my-game`.
 
 The files are in `workspace/projects/my-game/decompiled`. The C code is there to read and to learn from. The port itself is built from the C++ files in `port/generated`, which follow the original instruction by instruction.
 
 ## 5. Change the game
 
-**PCSX2 patches.** A `.pnach` file, for example for widescreen, can be used as it is:
+**PCSX2 patches.** A `.pnach` file, for example for widescreen, can be used as it is: press **Import .pnach** on the **Changes** page, or type `python ee2native.py pnach my-game widescreen.pnach`. Patches that change code need a new build. You can also add single patches on that page.
 
-```
-python ee2native.py pnach my-game widescreen.pnach
-```
-
-If the tool says that some patches change code, run `make` afterwards.
-
-**Your own C++ instead of a game function:**
-
-```
-python ee2native.py replace my-game 0x00100310
-```
-
-This creates a C++ file and prints where it is. The file starts with code that runs the original, followed by the decompiled function as a comment. Change it to what you want:
+**Your own C++ instead of a game function.** Press **Rewrite in C++** on the function's page, or type `python ee2native.py replace my-game draw_cube` to get a file for your own editor. The file starts with code that runs the original, followed by the decompiled function as a comment. Change it to what you want:
 
 ```cpp
 #include "ee2n.h"
@@ -174,11 +160,7 @@ EE2N_REPLACE(0x00100310, givePlayerHealth)
 }
 ```
 
-**Your own C++ at one instruction:**
-
-```
-python ee2native.py hook my-game 0x00100324
-```
+**Your own C++ at one instruction.** Type `python ee2native.py hook my-game 0x00100324`:
 
 ```cpp
 #include "ee2n.h"
@@ -189,7 +171,7 @@ EE2N_HOOK(0x00100324, jumpHigher)
 }
 ```
 
-Run `make` after you change your files. Only what changed is compiled again.
+Press **Build again**, or type `python ee2native.py make my-game`, after you change your files. Only what changed is compiled again.
 
 **Where things are,** in `workspace/projects/my-game`:
 
@@ -203,11 +185,9 @@ Run `make` after you change your files. Only what changed is compiled again.
 
 ## 6. Pack the port
 
-```
-python ee2native.py export my-game
-```
+Press **Pack for another computer** on the **Port** page, or type `python ee2native.py export my-game`.
 
-This makes a `.zip` in `workspace/projects/my-game/export` with the program and a start file (`Play.bat` on Windows, `play.sh` elsewhere). It has no files from the disc: whoever uses it copies the files of their own disc into its `disc` folder. For a copy for yourself, add `--with-disc`.
+This makes a `.zip` in `workspace/projects/my-game/export` with the program and a start file (`Play.bat` on Windows, `play.sh` elsewhere). It has no files from the disc: whoever uses it copies the files of their own disc into its `disc` folder. For a copy for yourself, choose **Include the disc files**, or add `--with-disc`.
 
 The program contains code translated from the game. Unless you own the rights to the game, keep it for yourself.
 
@@ -233,6 +213,7 @@ F11 switches to full screen. F1 opens the engine's debugger. Close the window to
 
 | Command | What it does |
 | --- | --- |
+| `app`, or no command | Opens the page in your browser. `--port 8000` sets its address, `--no-browser` only prints it. |
 | `doctor` | Shows what this computer has and what is missing. |
 | `setup` | Builds the engine and installs the decompiler. |
 | `list` | Lists your projects. |
@@ -253,8 +234,10 @@ F11 switches to full screen. F1 opens the engine's debugger. Close the window to
 EE2Native is in active development, and it is honest to say what has been tried:
 
 - The steps in this guide work on Windows and on Linux: after every change, GitHub installs EE2Native on a clean computer of each kind, makes a port of the demo program, runs it, looks at its picture, changes it and packs it. macOS has its own code in the tool but has not been tried yet.
+- The engine was compared with a real PlayStation 2. 55 test programs, whose output was recorded on a console, run as ports and print 7,901 of 7,947 lines exactly as the console did. The rest are rounding in the last digit, two flags of the floating point unit and one way of chaining branches that no compiler produces. `tests/hardware.py` repeats the comparison.
+- Most commercial games have no list of their functions. In programs where the right answer is known, EE2Native finds 99% of them without the list. `tests/functions.py` repeats the measurement.
 - No commercial game has been tested yet. Expect missing library functions, and games that stop before the first picture.
-- Games that load more program code from the disc while they run (overlays) do not work yet.
+- Code that a game loads from the disc while it runs (overlays) is interpreted, not translated. It works, but it is much slower than the rest.
 - Some functions do not decompile to clean C. Their assembly and C++ translation are always there.
 
 If something goes wrong, open an [issue](https://github.com/YousefAshraf4/EE2Native/issues) with the last lines the tool printed. Do not attach game files.

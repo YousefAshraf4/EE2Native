@@ -87,7 +87,7 @@ namespace ps2_syscalls
                 invocation.context = *ctx;
                 invocation.context.pc = handler.function;
                 SET_GPR_U32(&invocation.context, 4, handler.argument);
-                SET_GPR_U32(&invocation.context, 29, ee.invocationStackTop());
+                SET_GPR_U32(&invocation.context, 29, 0u);
                 SET_GPR_U32(&invocation.context, 31, 0u);
                 invocations.push_back(std::move(invocation));
             }
@@ -153,8 +153,10 @@ namespace ps2_syscalls
         }
     }
 
-    void FlushCache(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    void FlushCache(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (runtime && getRegU32(ctx, 4) != 0u) // 0 only writes data back; the rest drop old instructions
+            runtime->refreshCode();
         setReturnS32(ctx, KE_OK);
     }
 
@@ -361,7 +363,10 @@ namespace ps2_syscalls
             return;
         }
         // The EE kernel returns the thread's status bits, and still does so for a null struct.
-        const int rawStatus = rawThreadStatus(thread->status);
+        // A thread that suspended itself is reported as suspended while it still holds the processor.
+        const int rawStatus = thread->status == EeThreadStatus::Running && thread->suspended
+                                  ? THS_SUSPEND
+                                  : rawThreadStatus(thread->status);
         const uint32_t statusAddress = getRegU32(ctx, 5);
         if (statusAddress == 0u)
         {

@@ -114,7 +114,7 @@ namespace
         runtime->eeScheduler().addIrqHandler(true,
                                              5u,
                                              kSchedulerSifDmaHandlerPc,
-                                             true,
+                                             -1,
                                              kSchedulerSifDmaHandlerArg,
                                              0u,
                                              0u);

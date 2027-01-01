@@ -4,6 +4,8 @@ import re
 import struct
 from array import array
 
+from . import detect
+
 GP_REG = 28
 
 
@@ -19,28 +21,6 @@ def _code(elf):
         if struct.pack("=I", 1) != struct.pack("<I", 1):
             words.byteswap()
         yield lo, words
-
-
-_BAD_PRIMARY = {0x13, 0x1D}          # opcodes the R5900 does not have
-_BRANCH = {4, 5, 6, 7, 20, 21, 22, 23}
-
-
-def _has_delay_slot(word):
-    op = word >> 26
-    return (op == 0 and word & 63 in (8, 9)) or (op == 1 and word >> 16 & 31 not in (0x18, 0x19)) or \
-        2 <= op <= 7 or 20 <= op <= 23 or (op in (16, 17, 18) and word >> 21 & 31 == 8)
-
-
-def _plausible(words, start, end):
-    """False for data that sits between functions."""
-    bad = total = 0
-    for i in range(start, end):
-        word = words[i]
-        total += 1
-        op = word >> 26
-        if op in _BAD_PRIMARY or (op == 0 and (word & 63) in (1, 5, 0x15, 0x1D, 0x1E, 0x1F, 0x35, 0x37, 0x39, 0x3D)):
-            bad += 1
-    return total > 0 and bad * 20 <= total
 
 
 def _reads_like_text(value):
@@ -65,6 +45,16 @@ def analyze(elf, known=None, progress=None):
     data_names = {s["addr"]: s["name"] for s in elf.symbols if s["kind"] == "data" and s["name"]}
 
     code = list(_code(elf))
+    found = {}                        # start -> end, for a program without names
+    if not has_symbols:
+        if progress:
+            progress("This program has no list of its functions, so EE2Native looks for them.")
+        certain = starts | set(known)
+        for index, (lo, words) in enumerate(code):
+            result, end = detect.functions(lo, words, lambda a: elf.word(a) if elf.loaded(a) else None, certain)
+            found.update(result)
+            code[index] = lo, words[:(end - lo) // 4]         # data after the code is not code
+        starts |= set(found)
     ranges = [(lo, lo + len(words) * 4) for lo, words in code]
 
     def in_code(addr):
@@ -82,8 +72,6 @@ def analyze(elf, known=None, progress=None):
                 target = (lo & 0xF0000000) | (word & 0x3FFFFFF) << 2
                 if in_code(target):
                     calls.setdefault(target, []).append(lo + i * 4)
-                    if not has_symbols:
-                        starts.add(target)
             elif op == 0x0F:                                  # lui
                 upper[word >> 16 & 31] = ((word & 0xFFFF) << 16, i)
             elif op in (8, 9, 0x0D) or op >= 0x20 or op in (0x1A, 0x1B, 0x1E, 0x1F):
@@ -101,44 +89,6 @@ def analyze(elf, known=None, progress=None):
                 if gp is None and op in (8, 9) and rt == GP_REG and held:
                     gp = (held[0] + _signed(low)) & 0xFFFFFFFF
 
-    # Functions nobody calls directly (callbacks, virtual methods): the code after a return that
-    # no earlier branch of the same function jumps past.
-    if not has_symbols:
-        for lo, words in code:
-            sorted_starts = sorted(s for s in starts if lo <= s < lo + len(words) * 4)
-            boundaries = {(s - lo) >> 2 for s in sorted_starts}
-            i, reach, begin = 0, 0, 0
-            count = len(words)
-            if words and words[0]:
-                starts.add(lo)
-            while i < count:
-                word = words[i]
-                if i in boundaries and i > begin:
-                    begin, reach = i, i
-                op = word >> 26
-                if op in _BRANCH or (op == 1 and (word >> 16 & 31) in (0, 1, 2, 3, 16, 17, 18, 19)) or \
-                        (op in (16, 17, 18) and word >> 21 & 31 == 8):
-                    reach = max(reach, i + 1 + _signed(word & 0xFFFF))
-                elif op == 2:                                 # j inside the function
-                    target = (((lo & 0xF0000000) | (word & 0x3FFFFFF) << 2) - lo) >> 2
-                    if begin <= target < begin + 0x4000 and target > i:
-                        nearest = bisect.bisect_right(sorted_starts, lo + target * 4)
-                        if nearest == 0 or sorted_starts[nearest - 1] <= lo + i * 4:
-                            reach = max(reach, target)
-                if word == 0x03E00008 and i + 1 >= reach:     # jr $ra ends the function
-                    j = i + 2
-                    while j < count and words[j] == 0:
-                        j += 1
-                    if j < count and j not in boundaries:
-                        end = j
-                        while end < count and end - j < 64 and words[end] != 0x03E00008:
-                            end += 1
-                        if _plausible(words, j, min(end + 1, count)):
-                            starts.add(lo + j * 4)
-                    begin = reach = i = j
-                    continue
-                i += 1
-
     for addr, name in known.items():
         if in_code(addr):
             starts.add(addr)
@@ -151,10 +101,12 @@ def analyze(elf, known=None, progress=None):
         end = min(ordered[index + 1], hi) if index + 1 < len(ordered) else hi
         if sizes.get(start):
             end = min(end, start + (sizes[start] + 3 & ~3))
+        elif start in found:
+            end = min(end, found[start])
         else:
             while end - 4 > start and elf.word(end - 4) == 0:
                 end -= 4
-            if _has_delay_slot(elf.word(end - 4)):            # a nop there still belongs to it
+            if detect.delays(elf.word(end - 4)):            # a nop there still belongs to it
                 end += 4
         functions.append([start, end, names.get(start, f"sub_{start:08X}")])
 

@@ -1,6 +1,8 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "ps2_log.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
 #include "runtime/ps2_memory.h"
 #include <atomic>
 #include <algorithm>
@@ -12,6 +14,17 @@
 
 namespace
 {
+    // The PS2 has numbers with the largest exponent; for the host they would be infinite or no number at all.
+    float hostFloat(uint32_t bits)
+    {
+        const uint32_t exponent = bits & 0x7F800000u;
+        if (exponent == 0x7F800000u)
+            bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
+        else if (exponent == 0u)
+            bits &= 0x80000000u;
+        return std::bit_cast<float>(bits);
+    }
+
     static constexpr uint32_t kHostFrameWidth = 640u;
 
     GSPrimReg decodePrimRegister(uint64_t value)
@@ -643,6 +656,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     if (!data || sizeBytes < 16 || !m_backend)
         return;
+    const Ps2FloatMode mode(Ps2FloatMode::Host); // packets come from the game's thread
 
     if (tryProcessNativeImageUploadPacket(data, sizeBytes))
         return;
@@ -894,9 +908,9 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
         uint32_t sBits = static_cast<uint32_t>(lo & 0xFFFFFFFF);
         uint32_t tBits = static_cast<uint32_t>((lo >> 32) & 0xFFFFFFFF);
         uint32_t qBits = static_cast<uint32_t>(hi & 0xFFFFFFFF);
-        std::memcpy(&m_curS, &sBits, 4);
-        std::memcpy(&m_curT, &tBits, 4);
-        std::memcpy(&m_curQ, &qBits, 4);
+        m_curS = hostFloat(sBits);
+        m_curT = hostFloat(tBits);
+        m_curQ = hostFloat(qBits);
         if (m_curQ == 0.0f)
             m_curQ = 1.0f;
         break;
@@ -1164,7 +1178,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         m_curB = static_cast<uint8_t>((value >> 16) & 0xFF);
         m_curA = static_cast<uint8_t>((value >> 24) & 0xFF);
         uint32_t qBits = static_cast<uint32_t>((value >> 32) & 0xFFFFFFFF);
-        std::memcpy(&m_curQ, &qBits, 4);
+        m_curQ = hostFloat(qBits);
         if (m_curQ == 0.0f)
             m_curQ = 1.0f;
         break;
@@ -1173,8 +1187,8 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
     {
         uint32_t sBits = static_cast<uint32_t>(value & 0xFFFFFFFF);
         uint32_t tBits = static_cast<uint32_t>((value >> 32) & 0xFFFFFFFF);
-        std::memcpy(&m_curS, &sBits, 4);
-        std::memcpy(&m_curT, &tBits, 4);
+        m_curS = hostFloat(sBits);
+        m_curT = hostFloat(tBits);
         break;
     }
     case GS_REG_UV:

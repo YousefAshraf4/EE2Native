@@ -128,7 +128,7 @@ namespace ps2recomp
         case SPECIAL_MFSA:
             return fmt::format("SET_GPR_U32(ctx, {}, ctx->sa);", inst.rd);
         case SPECIAL_MTSA:
-            return fmt::format("ctx->sa = GPR_U32(ctx, {}) & 0x7F;", inst.rs);
+            return fmt::format("ctx->sa = GPR_U32(ctx, {}) & 0xFu;", inst.rs);
         case SPECIAL_DADD:
             return fmt::format(
                 "{{ int64_t a = (int64_t)GPR_S64(ctx, {}); "

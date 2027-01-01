@@ -25,7 +25,7 @@ FIX_KINDS = ("ret0", "ret1", "reta0", "bind", "entry")
 _HOMEBREW = ("_ps2sdk_", "fioInit", "__fio", "SifLoadFileInit")
 _SWAPPED = {"memcpy", "memset", "memmove", "memcmp", "memchr", "strlen", "strcmp", "strncmp", "strcpy", "strncpy",
             "strchr"}
-ANALYSIS = 2                           # raise it when `analyze` finds something new, and projects are analysed again
+ANALYSIS = 3                           # raise it when `analyze` finds something new, and projects are analysed again
 _programs = {}
 _programs_lock = threading.RLock()
 
@@ -221,14 +221,19 @@ class Project:
     # ---- analysis ----------------------------------------------------------------------------
 
     def analyze(self, job):
-        job.say("Scanning the program for library functions")
         config = self.port / "engine.toml"
         self.port.mkdir(parents=True, exist_ok=True)
-        tool = engine.find_tool("ps2_analyzer")
-        if not tool:
-            raise JobError("Run setup first: the recompiler is not built yet.")
+        engine.refresh(job)
+        job.say("Scanning the program for library functions")
+        elf = Elf(self.elf_path)
+        given = {int(a, 16): n[0] for a, n in self.data.get("map", {}).items()}
+        command = [engine.find_tool("ps2_analyzer"), self.elf_path, config]
+        first = analysis.analyze(elf, given, job.log)
+        if not first["has_symbols"]:
+            write_if_changed(self.port / "found.csv", _function_list(first["functions"]))
+            command.append(f"--functions={(self.port / 'found.csv').as_posix()}")
         lines = []
-        job.run([tool, self.elf_path, config], cwd=self.port, quiet=True,
+        job.run(command, cwd=self.port, quiet=True,
                 on_line=lambda text: lines.append(text) or False, fail=None)
         if not config.is_file():
             job.log("\n".join(lines[-30:]))
@@ -237,13 +242,17 @@ class Project:
         known = {}
         for name, addr in re.findall(r'"([^"@\s]+)@0x([0-9A-Fa-f]+)"', text):
             known.setdefault(int(addr, 16), name)
-        for addr, name in self.data.get("map", {}).items():
-            known[int(addr, 16)] = name[0]
-        elf = Elf(self.elf_path)
+        known.update(given)
         if any(symbol["name"].startswith(_HOMEBREW) for symbol in elf.symbols):
             config.write_text(_keep_own_library(text), encoding="utf-8")
-        job.say("Finding functions, text and references")
-        result = analysis.analyze(elf, known, job.log)
+        result = first
+        starts = {f[0]: f for f in result["functions"]}
+        if set(known) <= set(starts):
+            for addr, name in known.items():
+                if starts[addr][2].startswith("sub_"):
+                    starts[addr][2] = name
+        else:                                                 # the scan knows functions that the search did not find
+            result = analysis.analyze(elf, known)
         self.cache.mkdir(exist_ok=True)
         (self.cache / "analysis.json").write_text(json.dumps(result), encoding="utf-8")
         with _programs_lock:
@@ -438,23 +447,21 @@ class Project:
         config = self.port / "engine.toml"
         if not config.is_file():
             raise JobError("Analyse this program first.")
+        engine.refresh(job)
         job.say("Translating the program to C++")
         text = config.read_text(encoding="utf-8")
         output = self.port / "output"
-        rows = ["Name,Start,End,Size"]
+        listed = program.functions
         mapped = self.data.get("map", {})
         if mapped:
-            for start, (name, end) in mapped.items():
-                rows.append(f"{name},0x{start},0x{end},{int(end, 16) - int(start, 16)}")
+            listed = [(int(start, 16), int(end, 16), name) for start, (name, end) in mapped.items()]
         elif program.has_symbols:
             # Assembly functions often have no size; the next function ends them.
             sized = {s["addr"] for s in program.elf.symbols if s["kind"] == "func" and s["size"]}
-            for start, end, name in program.functions:
-                if start not in sized and not name.startswith("sub_"):
-                    rows.append(f"{name},0x{start:08X},0x{end:08X},{end - start}")
+            listed = [f for f in listed if f[0] not in sized and not f[2].startswith("sub_")]
         map_path = ""
-        if len(rows) > 1:
-            write_if_changed(self.port / "functions.csv", "\n".join(rows) + "\n")
+        if listed:
+            write_if_changed(self.port / "functions.csv", _function_list(listed))
             map_path = (self.port / "functions.csv").as_posix()
         quote = json.dumps
         text = re.sub(r'(?m)^ghidra_output = .*$', lambda _: f"ghidra_output = {quote(map_path)}", text)
@@ -849,6 +856,12 @@ class Project:
         shutil.rmtree(self.dir)
         with _programs_lock:
             _programs.pop(self.slug, None)
+
+
+def _function_list(functions):
+    """The list that the engine's tools read."""
+    return "Name,Start,End,Size\n" + "".join(f"{name},0x{start:08X},0x{end:08X},{end - start}\n"
+                                             for start, end, name in functions)
 
 
 def _is_elf(path):

@@ -52,6 +52,7 @@ target_include_directories(ps2_test_lib PRIVATE
 # Test reads ps2recomp/instructions.h by absolute path so it works from any working directory.
 target_compile_definitions(ps2_test_lib PRIVATE
     PS2X_RECOMP_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/ps2xRecomp/include"
+    PS2X_INTERPRETER_OPS="${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/ps2_interpreter_ops.inc"
 )
 
 target_link_libraries(ps2_test_lib PRIVATE

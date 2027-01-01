@@ -75,6 +75,12 @@ namespace ps2recomp
             return false;
         }
 
+        // Someone else looked for the functions already; the recompiler will use the same list.
+        if (!m_functionListPath.empty())
+        {
+            m_elfParser->loadGhidraFunctionMap(m_functionListPath);
+        }
+
         m_context.clear();
         m_libFunctions.clear();
         m_untrackedStubFunctions.clear();

@@ -37,6 +37,7 @@ namespace ps2recomp
 
     public:
         void setSceSymbolDatabasePath(const std::string &databasePath);
+        void setFunctionListPath(const std::string &csvPath) { m_functionListPath = csvPath; }
         bool analyze();
         bool generateToml(const std::string &outputPath);
         bool importGhidraMap(const std::string &csvPath);
@@ -89,6 +90,7 @@ namespace ps2recomp
         std::unordered_map<uint32_t, uint32_t> m_mmioByInstructionAddress;
 
         std::string m_sceSymbolDatabasePath;
+        std::string m_functionListPath;
 
         bool loadElf();
         void buildFunctionIndex();

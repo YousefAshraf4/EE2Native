@@ -18,7 +18,7 @@ using namespace ps2_syscalls;
 namespace
 {
     constexpr int KE_OK = 0;
-    constexpr int KE_EVF_COND = -421;
+    constexpr int KE_EVF_COND = -1;
 
     constexpr uint32_t WEF_OR = 1u;
     constexpr uint32_t WEF_CLEAR = 0x10u;
@@ -186,7 +186,7 @@ namespace
     {
         g_dispatchTrace.push_back(1);
         EeScheduler &scheduler = runtime->eeScheduler();
-        scheduler.addIrqHandler(false, 2u, kIntcHandlerPc, true, 0xCAFEu, 0u, 0u);
+        scheduler.addIrqHandler(false, 2u, kIntcHandlerPc, -1, 0xCAFEu, 0u, 0u);
         ctx->pc = kIrqResumePc;
         scheduler.waitVSync(scheduler.currentVSyncTick());
     }
@@ -212,7 +212,7 @@ namespace
         scheduler.addIrqHandler(false,
                                 2u,
                                 kIrqStackHandlerPc,
-                                true,
+                                -1,
                                 0u,
                                 0u,
                                 kIrqRegistrationSp);
@@ -246,7 +246,7 @@ namespace
         g_dispatchTrace.push_back(1);
         EeScheduler &scheduler = runtime->eeScheduler();
         g_testSemaphoreId = scheduler.createSemaphore(0, 1, 0u, 0u);
-        scheduler.addIrqHandler(true, 5u, kISemaHandlerPc, true, 0u, 0u, 0u);
+        scheduler.addIrqHandler(true, 5u, kISemaHandlerPc, -1, 0u, 0u, 0u);
 
         EeThreadCreateParams driver{};
         driver.entry = kISemaDriverPc;
@@ -316,7 +316,7 @@ namespace
         g_dispatchTrace.push_back(1);
         EeScheduler &scheduler = runtime->eeScheduler();
         g_testSemaphoreId = scheduler.createSemaphore(0, 1, 0u, 0u);
-        scheduler.addIrqHandler(false, 11u, kTimer2HandlerPc, true, 0u, 0u, 0u);
+        scheduler.addIrqHandler(false, 11u, kTimer2HandlerPc, -1, 0u, 0u, 0u);
 
         PS2Memory &memory = runtime->memory();
         memory.writeIORegister(kTimer2Count, 0u);

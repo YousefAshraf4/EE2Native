@@ -147,6 +147,17 @@ namespace ps2recomp
                         delaySlot = &syntheticDelaySlot;
                     }
 
+                    if (hasDecodedDelaySlot && delaySlot->hasDelaySlot)
+                    {
+                        // Two branches in a row have an effect of their own, which C++ cannot show. Hardly any
+                        // program has them, so the interpreter takes over. The second is also code of its own.
+                        ss << "    ctx->pc = 0x" << std::hex << inst.address << std::dec << "u;\n"
+                           << "    PS2Runtime::interpret(rdram, ctx, runtime);\n"
+                           << "    return;\n";
+                        constantRegisters.clear();
+                        continue;
+                    }
+
                     if (hasDecodedDelaySlot && internalTargets.contains(delaySlot->address))
                     {
                         ss << "label_" << std::hex << delaySlot->address << std::dec << ":\n";

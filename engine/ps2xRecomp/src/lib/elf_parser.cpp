@@ -674,6 +674,10 @@ namespace
         case OPCODE_BLEZL:
         case OPCODE_BGTZL:
             return true;
+        case OPCODE_COP0:
+        case OPCODE_COP1:
+        case OPCODE_COP2:
+            return RS(raw) == COP1_BC; // the same number for all three
         default:
             break;
         }
@@ -794,6 +798,10 @@ namespace
             default:
                 return false;
             }
+        case OPCODE_COP0:
+        case OPCODE_COP1:
+        case OPCODE_COP2:
+            return RS(raw) == COP1_BC;
         default:
             return false;
         }
@@ -811,6 +819,10 @@ namespace
         case OPCODE_REGIMM:
             return RT(raw) == REGIMM_BLTZL || RT(raw) == REGIMM_BGEZL ||
                    RT(raw) == REGIMM_BLTZALL || RT(raw) == REGIMM_BGEZALL;
+        case OPCODE_COP0:
+        case OPCODE_COP1:
+        case OPCODE_COP2:
+            return RS(raw) == COP1_BC && (RT(raw) & 2u) != 0u;
         default:
             return false;
         }

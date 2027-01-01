@@ -1366,7 +1366,7 @@ namespace ps2recomp
                         }
                         else if (!resolvedStubName.empty())
                         {
-                            stub << "ps2_stubs::" << resolvedStubName << "(rdram, ctx, runtime); ";
+                            stub << "Ps2FloatMode hostFloat(Ps2FloatMode::Host); ps2_stubs::" << resolvedStubName << "(rdram, ctx, runtime); ";
                         }
                         else
                         {
