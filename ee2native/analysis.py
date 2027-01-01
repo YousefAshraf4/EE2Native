@@ -49,7 +49,7 @@ def analyze(elf, known=None, progress=None):
     if not has_symbols:
         if progress:
             progress("This program has no list of its functions, so EE2Native looks for them.")
-        certain = starts | set(known)
+        certain = starts | set(known) | set(elf.starters())
         for index, (lo, words) in enumerate(code):
             result, end = detect.functions(lo, words, lambda a: elf.word(a) if elf.loaded(a) else None, certain)
             found.update(result)

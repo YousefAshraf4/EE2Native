@@ -68,6 +68,15 @@ class Elf:
                      [(s["addr"], s["addr"] + s["filesz"]) for s in self.segments]
         return sorted((lo + 3 & ~3, hi & ~3) for lo, hi in ranges)
 
+    def starters(self):
+        """Functions that run before or after the program, from the tables that list them."""
+        for section in self.sections:
+            if section["name"] in (".ctors", ".dtors", ".preinit_array", ".init_array", ".fini_array"):
+                for addr in range(section["addr"], section["addr"] + section["size"] - 3, 4):
+                    target = self.word(addr) or 0
+                    if target & 3 == 0 and any(lo <= target < hi for lo, hi in self.code_ranges()):
+                        yield target
+
     def offset(self, addr):
         for segment in self.segments:
             if segment["addr"] <= addr < segment["addr"] + segment["filesz"]:

@@ -521,6 +521,7 @@ void register_ps2_runtime_interrupt_tests()
             t.Equals(g_vsyncFlag, 1u, "VBlank start should set the registered guest flag");
             t.Equals(g_vsyncTick, 1ull, "the first centralized VBlank deadline should publish tick one");
             t.Equals(g_resumedResult, 0, "the first VBlank field should return even-field parity");
+            t.Equals(g_vsyncCsr & 0x8ull, 0x8ull, "a vertical sync should set VSINT in CSR");
             t.Equals(g_vsyncCsr & 0x2000ull, 0x2000ull,
                      "the first VBlank should publish GS CSR.FIELD before resuming guest code");
         });

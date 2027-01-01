@@ -445,17 +445,27 @@ void register_ps2_gs_tests()
             constexpr uint32_t kGsCsr = 0x12001000u;
             constexpr uint32_t kGsImr = 0x12001010u;
 
-            const uint64_t csrPattern = 0xA1B2C3D4E5F60718ull;
-            mem.write64(kGsCsr, csrPattern);
-            t.Equals(mem.read64(kGsCsr), csrPattern, "64-bit CSR read should match prior 64-bit write");
-            t.Equals(mem.read32(kGsCsr), static_cast<uint32_t>(csrPattern & 0xFFFFFFFFull), "CSR low dword read should match");
-            t.Equals(mem.read32(kGsCsr + 4u), static_cast<uint32_t>(csrPattern >> 32), "CSR high dword read should match");
+            constexpr uint64_t kIdle = 0x551B4000ull;
+            t.Equals(mem.read64(kGsCsr), kIdle, "CSR should show the identity of the GS and an empty FIFO");
+            mem.gs().csr.fetch_or(0x201Full);
+            t.Equals(mem.read32(kGsCsr), static_cast<uint32_t>(kIdle | 0x201Full), "32-bit CSR read should match");
+            mem.write64(kGsCsr, 0xFFFFFFFFFFFFE008ull);
+            t.Equals(mem.read64(kGsCsr), kIdle | 0x2017ull, "writing 1 clears an interrupt bit; the rest is read-only");
+            mem.write32(kGsCsr + 4u, 0xFFFFFFFFu);
+            t.Equals(mem.read64(kGsCsr), kIdle | 0x2017ull, "the high half of CSR has nothing to write");
+            mem.write32(kGsCsr, 0x200u);
+            t.Equals(mem.read64(kGsCsr), kIdle | 0x2000ull, "a reset clears the interrupt bits and keeps the field");
+            t.Equals(mem.read64(kGsImr), 0x7F00ull, "a reset masks all interrupts");
 
-            mem.write32(kGsCsr, 0x11223344u);
-            t.Equals(mem.read64(kGsCsr), 0xA1B2C3D411223344ull, "32-bit low write should preserve CSR high dword");
-
-            mem.write32(kGsCsr + 4u, 0x55667788u);
-            t.Equals(mem.read64(kGsCsr), 0x5566778811223344ull, "32-bit high write should preserve CSR low dword");
+            mem.consumeRaisedIntcCauses();
+            mem.gs().csr.fetch_or(0x8ull);
+            t.IsTrue(mem.consumeRaisedIntcCauses().empty(), "a masked vertical sync should not interrupt");
+            mem.write64(kGsImr, 0x7700ull);
+            t.Equals(mem.consumeRaisedIntcCauses().size(), static_cast<size_t>(1), "opening the mask should interrupt");
+            t.IsTrue(mem.consumeRaisedIntcCauses().empty(), "one vertical sync should interrupt once");
+            mem.write64(kGsCsr, 0x8ull);
+            mem.gs().csr.fetch_or(0x8ull);
+            t.Equals(mem.consumeRaisedIntcCauses().size(), static_cast<size_t>(1), "the next one should interrupt again");
 
             const uint64_t imrPattern = 0x0123456789ABCDEFull;
             mem.write64(kGsImr, imrPattern);

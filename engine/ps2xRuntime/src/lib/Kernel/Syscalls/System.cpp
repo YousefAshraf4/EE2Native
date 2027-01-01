@@ -66,8 +66,9 @@ namespace ps2_syscalls
         {
             oldImr = runtime->memory().gs().imr;
             runtime->memory().gs().imr = newImr;
+            runtime->drainCompletedDmacHandlers(rdram); // an interrupt may have waited for this
         }
-        RUNTIME_LOG("PS2 GsPutIMR: " << " new=0x" << newImr
+        RUNTIME_LOG("PS2 GsPutIMR: " << std::hex << " new=0x" << newImr
                                      << " a0_64=0x" << GPR_U64(ctx, 4)
                                      << " a0_32=0x" << getRegU32(ctx, 4)
                                      << " a1_32=0x" << getRegU32(ctx, 5)

@@ -25,7 +25,7 @@ FIX_KINDS = ("ret0", "ret1", "reta0", "bind", "entry")
 _HOMEBREW = ("_ps2sdk_", "fioInit", "__fio", "SifLoadFileInit")
 _SWAPPED = {"memcpy", "memset", "memmove", "memcmp", "memchr", "strlen", "strcmp", "strncmp", "strcpy", "strncpy",
             "strchr"}
-ANALYSIS = 3                           # raise it when `analyze` finds something new, and projects are analysed again
+ANALYSIS = 4                           # raise it when `analyze` finds something new, and projects are analysed again
 _programs = {}
 _programs_lock = threading.RLock()
 
@@ -568,12 +568,15 @@ class Project:
             raise JobError(f"The build ended without {self.exe.name}.")
         job.log(f"Built {self.exe} ({self.exe.stat().st_size / 1e6:.1f} MB)")
 
-    def make(self, job):
-        """From whatever state the project is in to a built program."""
+    def translate(self, job):
         if (self.data.get("analysis") != ANALYSIS or not (self.cache / "analysis.json").is_file()
                 or not (self.port / "engine.toml").is_file()):
             self.analyze(job)
         self.recompile(job)
+
+    def make(self, job):
+        """From whatever state the project is in to a built program."""
+        self.translate(job)
         self.build(job)
 
     # ---- run and fix ---------------------------------------------------------------------------

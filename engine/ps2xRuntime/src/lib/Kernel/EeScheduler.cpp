@@ -1835,6 +1835,10 @@ void EeScheduler::processPendingEvents()
             dispatchIrq(false, 9u + timer);
         }
     }
+    if ((timerInterrupts & PS2Memory::kGsEvent) != 0u)
+    {
+        m_runtime.drainCompletedDmacHandlers(m_rdram);
+    }
     std::deque<EeEvent> pending;
     {
         std::lock_guard lock(m_eventMutex);
@@ -1965,6 +1969,8 @@ void EeScheduler::processEvent(const EeEvent &event)
         {
             m_runtime.memory().gs().csr.fetch_and(~0x2000ull, std::memory_order_acq_rel);
         }
+        m_runtime.memory().gs().csr.fetch_or(0xCull, std::memory_order_acq_rel); // VSINT, and HSINT of the lines before
+        m_runtime.drainCompletedDmacHandlers(m_rdram);
         writeGuestU32(m_vsyncFlagAddress, 1u);
         if (m_vsyncTickAddress != 0u)
         {

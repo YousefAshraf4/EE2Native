@@ -1259,6 +1259,32 @@ void register_ps2_runtime_expansion_tests()
             t.Equals(mem.vif1_regs.itop, 0x21u, "MSCNT should keep latching ITOP from ITOPS");
         });
 
+        tc.Run("GS FINISH arrives after a program had time to clear the status", [](TestCase &t)
+        {
+            PS2Runtime runtime;
+            PS2Memory &mem = runtime.memory();
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            t.IsTrue(runtime.syncCoreSubsystems(), "runtime core subsystems should bind");
+
+            constexpr uint32_t kGsCsr = 0x12001000u, kGsImr = 0x12001010u;
+            const uint64_t finish[4] = {(1ull << 60) | 0x8001ull, 0xEull, 0ull, 0x61ull}; // one A+D register: FINISH
+            mem.write64(kGsImr, 0x7D00ull);
+            mem.submitGifPacket(GifPathId::Path3, reinterpret_cast<const uint8_t *>(finish), sizeof(finish));
+            t.Equals(mem.read64(kGsCsr) & 2ull, 0ull, "FINISH should not show at once");
+            mem.write64(kGsCsr, 0x1Full);
+            t.IsTrue(mem.cyclesUntilNextEeTimerInterrupt() < 10000u, "a sleeping program should wake for FINISH");
+            t.IsTrue(mem.consumeRaisedIntcCauses().empty(), "nothing should interrupt yet");
+            t.Equals(mem.advanceEeTimers(10000u) & PS2Memory::kGsEvent, PS2Memory::kGsEvent, "FINISH should be reported");
+            t.Equals(mem.read64(kGsCsr) & 2ull, 2ull, "FINISH should show after the drawing time");
+            t.Equals(mem.consumeRaisedIntcCauses().size(), static_cast<size_t>(1), "FINISH should interrupt when unmasked");
+
+            mem.submitGifPacket(GifPathId::Path3, reinterpret_cast<const uint8_t *>(finish), sizeof(finish));
+            t.Equals(mem.read64(kGsCsr) & 2ull, 2ull, "the FINISH of an earlier drawing should stay");
+            mem.write64(kGsCsr, 0x2ull);
+            mem.advanceEeTimers(10000u);
+            t.Equals(mem.read64(kGsCsr) & 2ull, 2ull, "the FINISH of the next drawing should follow");
+        });
+
         tc.Run("VU0 microprogram executes against VU0 code and data memory", [](TestCase &t)
         {
             PS2Runtime runtime;

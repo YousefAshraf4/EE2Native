@@ -50,8 +50,8 @@ static constexpr uint32_t DEFAULT_FB_ADDR = (PS2_RAM_SIZE - DEFAULT_FB_SIZE - 0x
 static constexpr int HOST_WINDOW_WIDTH = 960;
 static constexpr int HOST_WINDOW_HEIGHT = 544;
 #else
-static constexpr int HOST_WINDOW_WIDTH = FB_WIDTH;
-static constexpr int HOST_WINDOW_HEIGHT = DEFAULT_DISPLAY_HEIGHT;
+static constexpr int HOST_WINDOW_WIDTH = 960;
+static constexpr int HOST_WINDOW_HEIGHT = 720;
 #endif
 struct ElfHeader
 {
@@ -763,7 +763,13 @@ bool PS2Runtime::syncCoreSubsystems()
 
     m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
-                                    { m_gs.processGIFPacket(data, size); });
+                                    {
+                                        // A FINISH that still stands from before, and the one of this packet.
+                                        const uint64_t standing = m_memory.gs().csr.fetch_and(~0x2ull) & 0x2u;
+                                        m_gs.processGIFPacket(data, size);
+                                        m_memory.delayGsFinish(size);
+                                        m_memory.gs().csr.fetch_or(standing);
+                                    });
     m_memory.setGifArbiter(&m_gifArbiter);
     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                  { runVu1(startPC, top, itop, false); });
@@ -805,6 +811,10 @@ bool PS2Runtime::initialize(const char *title)
         {
             std::cerr << "This computer could not open a window with OpenGL 3.3" << std::endl;
             return false;
+        }
+        if (GetMonitorHeight(GetCurrentMonitor()) < HOST_WINDOW_HEIGHT + 100)
+        {
+            SetWindowSize(640, 480);
         }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
@@ -2622,6 +2632,7 @@ void PS2Runtime::run()
     // A blank image to use as a framebuffer
     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
     Texture2D frameTex = LoadTextureFromImage(blank);
+    SetTextureFilter(frameTex, TEXTURE_FILTER_BILINEAR);
     UnloadImage(blank);
 
     std::atomic<bool> gameThreadFinished{false};
@@ -2705,9 +2716,11 @@ void PS2Runtime::run()
         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-        const float dstWidth = srcWidth * scale;
-        const float dstHeight = srcHeight * scale;
+        // A television shows every picture 4:3, however many pixels it has. A picture with fewer lines than the
+        // 448 of a full one leaves bars above and below.
+        const float lines = srcHeight <= 288.0f ? srcHeight * 2.0f : srcHeight;
+        const float dstWidth = std::min(screenWidth, screenHeight * 4.0f / 3.0f);
+        const float dstHeight = dstWidth * 3.0f / 4.0f * std::min(1.0f, lines / 448.0f);
         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,

@@ -321,6 +321,8 @@ public:
 
     // EE timers advance from the scheduler's emulated EE-cycle clock. The
     // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
+    // Returns a bit per timer that interrupts, and kGsEvent when the GS has reported FINISH.
+    static constexpr uint32_t kGsEvent = 1u << 4u;
     uint32_t advanceEeTimers(uint64_t eeCycles) noexcept;
     [[nodiscard]] uint64_t cyclesUntilNextEeTimerInterrupt() const noexcept;
     void resetEeTimers() noexcept;
@@ -364,6 +366,7 @@ public:
 
     // Sets the bit of an interrupt in INTC_STAT, which stays set until the game clears it.
     void setIntcStatus(uint32_t cause);
+    void writeGsCsr(uint32_t value);
     // The same for an interrupt whose handlers still have to be called.
     void raiseIntc(uint32_t cause);
     std::vector<uint32_t> consumeRaisedIntcCauses();
@@ -480,6 +483,8 @@ public:
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
     std::vector<uint32_t> m_raisedIntcCauses;
+    uint64_t m_gsFinishIn = 0u;       // EE cycles until FINISH shows in CSR; 0 when none is on its way
+    uint32_t m_gsInterruptsSeen = 0u; // bits of CSR for which the GS has already interrupted
 
     struct CodeRegion
     {
@@ -523,6 +528,10 @@ public:
     Ps2Ipu m_ipu;
     bool m_toIpuLastTag = false;
     void queueCompletedDmacCause(uint32_t cause);
+    void checkGsInterrupt();
+    // The GS here draws at once. FINISH still comes a little later, as on the console: programs start a drawing, clear
+    // the status bits and only then wait for FINISH.
+    void delayGsFinish(uint32_t packetBytes);
 };
 
 #endif // PS2_MEMORY_H

@@ -205,7 +205,7 @@ Game controllers work as they are. On a keyboard:
 | Start | Enter |
 | Select | Right Shift, or Tab, depending on the game |
 
-F11 switches to full screen. F1 opens the engine's debugger. Close the window to quit.
+The picture keeps the 4:3 shape of a television. F11 switches to full screen. F1 opens the engine's debugger. Close the window to quit.
 
 ## All commands
 
@@ -234,7 +234,7 @@ F11 switches to full screen. F1 opens the engine's debugger. Close the window to
 EE2Native is in active development, and it is honest to say what has been tried:
 
 - The steps in this guide work on Windows and on Linux: after every change, GitHub installs EE2Native on a clean computer of each kind, makes a port of the demo program, runs it, looks at its picture, changes it and packs it. macOS has its own code in the tool but has not been tried yet.
-- The engine was compared with a real PlayStation 2. 55 test programs, whose output was recorded on a console, run as ports and print 7,901 of 7,947 lines exactly as the console did. The rest are rounding in the last digit, two flags of the floating point unit and one way of chaining branches that no compiler produces. `tests/hardware.py` repeats the comparison.
+- The engine was compared with a real PlayStation 2. 55 test programs, whose output was recorded on a console, run as ports and print 7,902 of 7,947 lines exactly as the console did. The rest are rounding in the last digit, two flags of the floating point unit and one way of chaining branches that no compiler produces. `tests/hardware.py` repeats the comparison.
 - Most commercial games have no list of their functions. In programs where the right answer is known, EE2Native finds 99% of them without the list. `tests/functions.py` repeats the measurement.
 - No commercial game has been tested yet. Expect missing library functions, and games that stop before the first picture.
 - Code that a game loads from the disc while it runs (overlays) is interpreted, not translated. It works, but it is much slower than the rest.

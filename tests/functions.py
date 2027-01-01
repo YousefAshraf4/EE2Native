@@ -55,6 +55,9 @@ def main():
         true = {s["addr"] for s in elf.symbols if s["kind"] == "func" and s["addr"] & 3 == 0
                 and any(lo <= s["addr"] < hi for lo, hi in elf.code_ranges())}
         true = {a for a in true if elf.word(a) or elf.word(a + 4)}
+        if not true:
+            print(f"{Path(path).stem:30} has no list of its functions, so there is nothing to compare with")
+            continue
         with tempfile.TemporaryDirectory() as folder:
             bare = Path(folder) / "bare.elf"
             without_names(path, bare)

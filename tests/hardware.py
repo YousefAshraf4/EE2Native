@@ -42,9 +42,7 @@ def translate(name, program):
     try:
         folder = engine.PROJECTS / slug(name)
         project = Project(slug(name)) if (folder / "project.json").is_file() else Project.create(job, program, slug(name))
-        if not (project.cache / "analysis.json").is_file():
-            project.analyze(job)
-        project.recompile(job)
+        project.translate(job)
         project.write_port()
         project.sync_generated(job)
         return name, ""

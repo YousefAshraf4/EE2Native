@@ -21,6 +21,9 @@ Left out of the copy: `ps2xStudio`, `android`, `vita` and `ps2xRuntime/vita`.
   for functions that the recompiler missed and for code that the game loads while it runs.
 - **One scheduler for threads, interrupts and alarms.** The game's threads run on one thread of the computer, with the
   priorities and the order of the console's kernel.
+- **The status register of the graphics chip.** It reports the vertical sync and the end of a drawing like the console,
+  at the right time, and interrupts when the program asks for it. Programs that wait for it no longer hang.
+- **The picture has the shape of a television, 4:3,** whatever its number of pixels.
 - **Sound and input processor messages on the wire level.** Programs that bring their own version of the SIF library
   work, because the engine answers the messages instead of replacing the functions.
 - **Functions in programs without names.** The analyzer can take its list of functions from outside. EE2Native's own

@@ -84,8 +84,8 @@ namespace
             return &gs.bgcolor;
         // CSR (offset 0x1000) is intentionally not handled here: it is
         // std::atomic<uint64_t> and no longer converts to uint64_t*. Callers must
-        // check for offset 0x1000 themselves and go through writeCsrHalf/
-        // writeCsrFull/gs.csr.load() instead of gsRegPtr().
+        // check for offset 0x1000 themselves and go through writeGsCsr and
+        // gs.csr.load() instead of gsRegPtr().
         case 0x1010:
             return &gs.imr;
         case 0x1040:
@@ -99,47 +99,10 @@ namespace
 
     constexpr uint32_t kGsCsrRegOffset = 0x1000u;
 
-    // Atomically apply a 32-bit write to one half (off=0 low dword, off=4 high
-    // dword) of the GS CSR register. Bits 0..1 of the low dword (SIGNAL/FINISH) are
-    // write-one-to-clear; everything else is a plain merge. Uses compare_exchange
-    // so the whole read-modify-write is a single atomic step -- this register is
-    // also touched by the vsync worker (FIELD bit) and the GIF (SIGNAL/FINISH) on
-    // other threads, so a load-then-store here would race with them.
-    inline void writeCsrHalf(std::atomic<uint64_t> &csr, uint32_t off, uint32_t value)
-    {
-        constexpr uint32_t kW1cMask = 0x3u;
-        uint64_t expected = csr.load();
-        uint64_t desired;
-        do
-        {
-            if (off == 0u)
-            {
-                uint32_t oldLow = static_cast<uint32_t>(expected & 0xFFFFFFFFull);
-                uint32_t mergedLow = (oldLow & kW1cMask) | (value & ~kW1cMask);
-                desired = (expected & 0xFFFFFFFF00000000ull) | static_cast<uint64_t>(mergedLow);
-                desired &= ~static_cast<uint64_t>(value & kW1cMask);
-            }
-            else
-            {
-                uint64_t mask = 0xFFFFFFFFull << (off * 8u);
-                desired = (expected & ~mask) | (static_cast<uint64_t>(value) << (off * 8u));
-            }
-        } while (!csr.compare_exchange_weak(expected, desired));
-    }
-
-    // Same as writeCsrHalf but for a full 64-bit CSR write (bits 0..1 are still
-    // write-one-to-clear against the current value).
-    inline void writeCsrFull(std::atomic<uint64_t> &csr, uint64_t value)
-    {
-        constexpr uint64_t kW1cMask = 0x3ull;
-        uint64_t expected = csr.load();
-        uint64_t desired;
-        do
-        {
-            desired = (expected & kW1cMask) | (value & ~kW1cMask);
-            desired &= ~(value & kW1cMask);
-        } while (!csr.compare_exchange_weak(expected, desired));
-    }
+    // The status register of the GS after a reset: its identity, and an empty FIFO.
+    constexpr uint64_t kGsCsrReset = 0x551B4000ull;
+    constexpr uint64_t kGsCsrField = 0x3000ull;                  // which half of an interlaced picture is shown
+    constexpr uint64_t kGsImrReset = 0x7F00ull;                  // no interrupts
 
     constexpr std::array<uint32_t, 4> kEeTimerBases = {
         0x10000000u,
@@ -377,7 +340,10 @@ bool PS2Memory::initialize(size_t ramSize)
         memset(&gs_regs, 0, sizeof(gs_regs));
         // memset zero-fills std::atomic<uint64_t>::csr's bytes, which is not itself
         // a guaranteed-valid atomic store; make the zero-initialization explicit.
-        gs_regs.csr.store(0);
+        gs_regs.csr.store(kGsCsrReset);
+        gs_regs.imr = kGsImrReset;
+        m_gsInterruptsSeen = 0u;
+        m_gsFinishIn = 0u;
         gs_regs.dispfb1 = (0ULL << 0) | (10ULL << 9) | (0ULL << 15) | (0ULL << 32) | (0ULL << 43);
         gs_regs.display1 = (0ULL << 0) | (0ULL << 12) | (0ULL << 23) | (0ULL << 27) | (639ULL << 32) | (447ULL << 44);
         gs_regs.dispfb2 = gs_regs.dispfb1;
@@ -502,12 +468,21 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
             interruptMask |= 1u << index;
         }
     }
+    if (m_gsFinishIn != 0u)
+    {
+        m_gsFinishIn -= std::min(m_gsFinishIn, eeCycles);
+        if (m_gsFinishIn == 0u)
+        {
+            gs_regs.csr.fetch_or(0x2u);
+            interruptMask |= kGsEvent;
+        }
+    }
     return interruptMask;
 }
 
 uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
 {
-    uint64_t nearest = std::numeric_limits<uint64_t>::max();
+    uint64_t nearest = m_gsFinishIn != 0u ? m_gsFinishIn : std::numeric_limits<uint64_t>::max();
     for (const EeTimer &timer : m_eeTimers)
     {
         if ((timer.mode & kEeTimerModeCue) == 0u)
@@ -1001,9 +976,8 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (regOff == kGsCsrRegOffset)
         {
-            // CSR: bits 0..1 of the low dword are write-one-to-clear status bits.
-            // Done as a single atomic RMW -- see writeCsrHalf's comment.
-            writeCsrHalf(gs_regs.csr, off, value);
+            if (off == 0u)
+                writeGsCsr(value);
         }
         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
         {
@@ -1060,9 +1034,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (regOff == kGsCsrRegOffset)
         {
-            // CSR: bits 0..1 are write-one-to-clear status bits. Done as a single
-            // atomic RMW -- see writeCsrFull's comment.
-            writeCsrFull(gs_regs.csr, value);
+            writeGsCsr(static_cast<uint32_t>(value));
         }
         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
         {
@@ -1218,7 +1190,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (regOff == kGsCsrRegOffset)
         {
-            writeCsrHalf(gs_regs.csr, off, value);
+            if (off == 0u)
+                writeGsCsr(value);
         }
         else if (uint64_t *reg = gsRegPtr(gs_regs, address))
         {
@@ -2325,8 +2298,43 @@ void PS2Memory::raiseIntc(uint32_t cause)
     m_raisedIntcCauses.push_back(cause);
 }
 
+void PS2Memory::writeGsCsr(uint32_t value)
+{
+    // Writing 1 clears the bits of SIGNAL, FINISH, HSINT, VSINT and EDWINT. Bit 9 resets the GS. The rest can only
+    // be read. The GS sets bits at any time, so this is one atomic step.
+    constexpr uint32_t kInterrupts = 0x1Fu, kReset = 0x200u;
+    uint64_t before = gs_regs.csr.load();
+    uint64_t after;
+    do
+    {
+        after = (value & kReset) != 0u ? kGsCsrReset | (before & kGsCsrField)
+                                       : before & ~static_cast<uint64_t>(value & kInterrupts);
+    } while (!gs_regs.csr.compare_exchange_weak(before, after));
+    if ((value & kReset) != 0u)
+        gs_regs.imr = kGsImrReset;
+    m_gsInterruptsSeen &= static_cast<uint32_t>(after);
+}
+
+void PS2Memory::delayGsFinish(uint32_t packetBytes)
+{
+    constexpr uint64_t kShortestDrawing = 4096u;  // EE cycles, 14 microseconds
+    if ((gs_regs.csr.fetch_and(~0x2ull) & 0x2u) != 0u)
+        m_gsFinishIn = kShortestDrawing + packetBytes / 8u; // the GIF takes 16 bytes in two cycles
+}
+
+void PS2Memory::checkGsInterrupt()
+{
+    // The GS interrupts when a bit of its status comes up that its mask lets through, or when the mask opens.
+    const uint32_t pending = static_cast<uint32_t>(gs_regs.csr.load()) & 0x1Fu & ~static_cast<uint32_t>(gs_regs.imr >> 8u);
+    const bool raised = (pending & ~m_gsInterruptsSeen) != 0u;
+    m_gsInterruptsSeen = pending;
+    if (raised)
+        raiseIntc(0u);
+}
+
 std::vector<uint32_t> PS2Memory::consumeRaisedIntcCauses()
 {
+    checkGsInterrupt();
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     std::vector<uint32_t> causes;
     causes.swap(m_raisedIntcCauses);
