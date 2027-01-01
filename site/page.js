@@ -60,9 +60,10 @@ window.EE2N_WEB = (() => {
       lines: lines.slice(Math.max(0, after - dropped)).slice(-4000), position: dropped + lines.length },
     async stop() {
       if (!job || job.state !== "running") return;
+      const { id } = job;
       worker.postMessage({ name: "cancel" });
       await new Promise((next) => setTimeout(next, 1500));
-      if (job.state !== "running") return;
+      if (job.id !== id || job.state !== "running") return;      // it has ended, and another one may run by now
       stop("Stopped.");
       begin();
       for (const files of chosen) await ask("mount", {}, files);

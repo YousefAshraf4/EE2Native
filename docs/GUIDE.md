@@ -17,7 +17,7 @@ EE2Native opens as a page in your browser. The page comes from your own computer
 
 ## Without installing anything
 
-EE2Native also runs as a website. It is not online yet; [site/README.md](../site/README.md) says how to start it on your own computer. Open it in a current version of Chrome, Edge, Firefox or Safari and choose a disc image, a folder or a program, as in section 2. Without a disc at hand, press **Try it with the demo program**. The first visit downloads about 10 MB.
+EE2Native also runs as a website: **<https://yousefashraf4.github.io/EE2Native/>**. Open it in a current version of Chrome, Edge, Firefox or Safari and choose a disc image, a folder or a program, as in section 2. Without a disc at hand, press **Try it with the demo program**. The first visit downloads about 10 MB.
 
 Your game stays on your computer. The page reads the file where it is and does all the work in your browser; there is no server that could receive it. Projects are kept in the browser, so they are there again on your next visit, but not in another browser. Clearing the browser's data removes them: download a project that you want to keep.
 

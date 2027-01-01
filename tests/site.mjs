@@ -93,6 +93,11 @@ try {
   await page.waitForTimeout(1500);
   await button("Stop").click();
   await page.getByText("Decompile everything: stopped").waitFor({ timeout: 20000 });
+  await button("Decompile everything").click();
+  await page.waitForTimeout(3000);                  // a stop must not reach the job that comes after it
+  assert.equal(await button("Stop").count(), 1, await text("#top"));
+  await button("Stop").click();
+  await page.getByText("Decompile everything: stopped").waitFor({ timeout: 20000 });
   const [download] = await Promise.all([page.waitForEvent("download"), button("Download the project").click()]);
   await download.saveAs(saved);
   step("stops a job and saves the project");
