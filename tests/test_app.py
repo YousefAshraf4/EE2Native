@@ -85,7 +85,7 @@ class AppWindow(unittest.TestCase):
             first = Project.create(job, disc, "Loader")
         finally:
             Project.whole_disc = True
-        self.assertEqual(sorted(p.name for p in (first.dir / "disc").iterdir()), ["LOADER.ELF", "SECOND.ELF", "SYSTEM.CNF"])
+        self.assertEqual(sorted(p.name for p in (first.dir / "disc").iterdir()), ["LOADER.ELF", "SECOND.ELF", "SYSTEM.CNF", "THIRD.ELF"])
         first.data.update(names={"00100000": "start_here"}, candidates=["disc/SECOND.ELF"])
         first.rename(0x100200, "another")
         bundle.save(first, file)

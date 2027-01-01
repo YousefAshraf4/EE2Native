@@ -99,7 +99,8 @@ jobs:
           python ee2native.py new tests/loader/disc --name Loader --make
           xvfb-run -a python ee2native.py autofix loader --seconds 20 > autofix.log || { tail -50 autofix.log; exit 1; }
           xvfb-run -a python ee2native.py run loader --seconds 20 > loader.log
-          for line in "stage 1 gives 11" "stage 2 gives 15" "argument 1: from the loader" "second program gives 1430860"; do
+          for line in "stage 1 gives 11" "stage 2 gives 15" "argument 1: from the loader" "second program gives 1430860" \
+                      "third program starts, 2 arguments, from memory"; do
             grep -q "$line" loader.log || { echo "::error::Missing: $line"; tail -50 loader.log; exit 1; }
           done
           if grep "\[code\] interpreting" loader.log; then echo "::error::Some code was not translated"; exit 1; fi

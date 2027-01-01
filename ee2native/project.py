@@ -557,7 +557,7 @@ class Project:
 
     def _learn_modules(self, job, found, programs):
         """Keeps the code that the game loaded in the last run. `found` is [(address, number of the memory copy)], and
-        `programs` are the files of the other programs that it started."""
+        `programs` are the files of the other programs that it loaded. True if the port is not built with all of it."""
         new, copies = 0, self.cache / "copies"
         store = self.modules()
         elf = self.program().elf
@@ -573,7 +573,8 @@ class Project:
         shutil.rmtree(copies, ignore_errors=True)
         if new:
             job.log(f"The game loaded code while it ran. {new} functions of it are ready to be translated.")
-        return new
+        built = self.exe.stat().st_mtime_ns
+        return new or sum((store.folder / m["name"] / "module.json").stat().st_mtime_ns > built for m in store.modules)
 
     def _hooks(self):
         found = set()

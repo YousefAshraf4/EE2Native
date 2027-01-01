@@ -376,6 +376,8 @@ namespace
                 {
                     std::memset(dest + ph.filesz, 0, ph.memsz - ph.filesz);
                 }
+                if (runtime)
+                    runtime->noteLoaded(physAddr, ph.memsz);
             }
 
             loadedAny = true;
@@ -455,13 +457,9 @@ namespace
             std::memcpy(guestExec, &execData, sizeof(execData));
         }
 
-        static uint32_t successLogs = 0;
-        if (successLogs < 16u)
-        {
-            RUNTIME_LOG("[SifLoadElfPart] loaded \"" << ps2Path << "\" epc=0x"
-                      << std::hex << execData.epc << " gp=0x" << execData.gp << std::dec << std::endl);
-            ++successLogs;
-        }
+        static std::unordered_set<std::string> reported;
+        if (reported.insert(hostPath).second)
+            std::cerr << "[exec] loaded " << hostPath << std::endl;
 
         return 0;
     }

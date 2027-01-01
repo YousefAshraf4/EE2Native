@@ -1,6 +1,7 @@
 #include "Stubs/Common.h"
 #include "SifWire.h"
 #include "Syscalls/FileIO.h"
+#include "Syscalls/System.h"
 #include "../ps2_iop_transport.h"
 #include "runtime/ee_scheduler.h"
 
@@ -186,6 +187,19 @@ namespace ps2_sif_wire
             }
         }
 
+        // {-, -, path[252], section[252]} -> {entry, gp}, or zeros if it is not there
+        void loadProgram(uint8_t *rdram, const R5900Context *ctx, PS2Runtime *runtime, uint32_t a, uint32_t (&result)[2])
+        {
+            // The system call leaves four words. They go over the request for a moment: the caller may use it again.
+            const std::array<uint32_t, 4> request = {word(rdram, a), word(rdram, a + 4u), word(rdram, a + 8u), word(rdram, a + 12u)};
+            if (callSyscall(ps2_syscalls::SifLoadElfPart, rdram, ctx, runtime, {a + 8u, a + 260u, a}) != 0u)
+                return;
+            result[0] = word(rdram, a);
+            result[1] = word(rdram, a + 4u);
+            for (uint32_t i = 0u; i < request.size(); ++i)
+                setWord(rdram, a + i * 4u, request[i]);
+        }
+
         uint32_t heapCall(uint32_t function, uint8_t *rdram, const R5900Context *ctx, PS2Runtime *runtime, uint32_t a)
         {
             if (function == 1u)
@@ -248,6 +262,8 @@ namespace ps2_sif_wire
 
             if (sid == kFileIo)
                 result[0] = data ? fileCall(function, rdram, ctx, runtime, data) : 0u;
+            else if (sid == kLoadFile && data && function == 1u)
+                loadProgram(rdram, ctx, runtime, data, result);
             else if (sid == kLoadFile && data)
                 loadModule(function, rdram, runtime, data, result);
             else if (sid == kIopHeap)

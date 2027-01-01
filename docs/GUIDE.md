@@ -120,7 +120,7 @@ Most games need work before they play. After each run, the **Problems** page lis
 | The port waits in *function* | The game waits for something that does not answer. | **Skip** that function |
 | *Name* is not supported yet | The game calls a PS2 library function that the engine does not have. | Skip it with the answer 0, or 1 |
 | The game loads more code while it runs | Part of the game's program comes from another file on the disc. The port interpreted it, which works but is slow, and EE2Native kept a copy of it. | **Build again**: the code is translated too |
-| The game starts *program* | The disc has more than one program, and the game went on with the next one. | **Build again**, as above |
+| The game loads *program* | The disc has more than one program, and the game used this one too. | **Build again**, as above |
 | Jump out of the program | An earlier problem probably left a bad pointer. | Look at the other problems first |
 | No answer from sound/input processor service | The game talks to the PS2's second processor and gets no reply. | Skip the function that asks, if the port waits there |
 | The game reads the disc directly | It needs the whole disc image. | Create the project from the `.iso`, not from a folder |
