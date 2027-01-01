@@ -1,4 +1,5 @@
 """Runs long work in the background and keeps its log."""
+import inspect
 import os
 import re
 import signal
@@ -128,26 +129,35 @@ class Runner:
                 raise JobError(f"“{self.current.title}” is still running. Stop it or wait for it to finish.")
             job = self.current = Job(title, project)
 
-        def body():
-            try:
-                work(job)
-                job.state = "done"
-                job.log("Finished.")
-            except Cancelled:
-                job.state = "stopped"
-                job.log("Stopped.")
-            except JobError as error:
-                job.state, job.error = "failed", str(error)
-                job.log(f"ERROR: {error}")
-            except Exception as error:                        # a bug: keep the details in the log
-                import traceback
-                job.state, job.error = "failed", f"{type(error).__name__}: {error}"
-                job.log(traceback.format_exc())
-            finally:
-                job.ended = time.time()
-
-        threading.Thread(target=body, daemon=True).start()
+        self.launch(self.steps(job, work))
         return job
+
+    def launch(self, steps):
+        threading.Thread(target=lambda: [None for _ in steps], daemon=True).start()
+
+    @staticmethod
+    def steps(job, work):
+        """Does the work. Where it is a generator, this is one too, so that a web page can go on between its steps."""
+        try:
+            result = work(job)
+            if inspect.isgenerator(result):
+                for _ in result:
+                    job.check()
+                    yield
+            job.state = "done"
+            job.log("Finished.")
+        except Cancelled:
+            job.state = "stopped"
+            job.log("Stopped.")
+        except JobError as error:
+            job.state, job.error = "failed", str(error)
+            job.log(f"ERROR: {error}")
+        except Exception as error:                            # a bug: keep the details in the log
+            import traceback
+            job.state, job.error = "failed", f"{type(error).__name__}: {error}"
+            job.log(traceback.format_exc())
+        finally:
+            job.ended = time.time()
 
 
 def run_here(title, work):

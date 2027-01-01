@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, disasm, engine
+from . import __version__, bundle, disasm, engine
 from .jobs import JobError, Runner
 from .project import Project, list_projects
 
@@ -124,7 +124,8 @@ class Api:
         work = {"make": ("Make the port", project.make),
                 "run": ("Run the port", project.run),
                 "autofix": ("Test and fix", project.autofix),
-                "decompile": ("Decompile everything", project.decompile_all),
+                "decompile": ("Decompile everything", project.decompile_steps),
+                "disc": ("Add the disc", lambda job: bundle.add_disc(project, job, options.get("source", ""))),
                 "export": ("Pack the port", lambda job: project.export(job, bool(options.get("disc"))))}
         if what not in work:
             raise JobError("Unknown job.")

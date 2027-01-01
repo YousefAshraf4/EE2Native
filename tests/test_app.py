@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,8 @@ HOME = tempfile.TemporaryDirectory()
 os.environ["EE2N_HOME"] = HOME.name
 sys.path.insert(0, str(ROOT))
 
+from ee2native import bundle, jobs  # noqa: E402
+from ee2native.project import Project  # noqa: E402
 from ee2native.server import Server  # noqa: E402
 
 
@@ -65,13 +68,60 @@ class AppWindow(unittest.TestCase):
         self.assertTrue(found["parent"])
         self.api("browse", 400, path=str(ROOT / "no such folder"))
 
-    def test_a_project(self):
-        self.api("start", what="new", source=str(ROOT / "demo" / "demo.elf"), name="Test <b>", make=False)
+    def finish(self):
         for _ in range(100):
             job = self.api("job")
             if job["state"] != "running":
-                break
+                return job
             time.sleep(0.1)
+        self.fail("The job does not end.")
+
+    def test_a_project_from_the_website(self):
+        """It arrives with the program alone. The disc that is added later has to be the right one."""
+        disc, file = ROOT / "tests" / "loader" / "disc", Path(HOME.name) / "loader.zip"
+        job = jobs.Job("test")
+        Project.whole_disc = False
+        try:
+            first = Project.create(job, disc, "Loader")
+        finally:
+            Project.whole_disc = True
+        self.assertEqual(sorted(p.name for p in (first.dir / "disc").iterdir()), ["LOADER.ELF", "SECOND.ELF", "SYSTEM.CNF"])
+        first.data.update(names={"00100000": "start_here"}, candidates=["disc/SECOND.ELF"])
+        first.rename(0x100200, "another")
+        bundle.save(first, file)
+        first.delete()
+
+        self.api("start", what="new", source=str(file), make=False)
+        self.assertEqual(self.finish()["state"], "done")
+        project = self.api("project", slug="loader")
+        self.assertEqual((project["name"], project["partial"], project["program"]), ("Loader", True, "LOADER.ELF"))
+        self.assertEqual(Project("loader").data["names"], {"00100000": "start_here", "00100200": "another"})
+        self.api("start", what="disc", slug="loader", source=str(ROOT / "demo"))
+        self.assertIn("another disc", self.finish()["error"])
+        self.api("start", what="disc", slug="loader", source=str(disc))
+        self.assertEqual(self.finish()["state"], "done")
+        self.assertEqual(len(list((Project("loader").dir / "disc").iterdir())), 5)
+        self.assertFalse(self.api("project", slug="loader")["partial"])
+        self.api("delete", slug="loader")
+
+    def test_a_damaged_project_file(self):
+        good = {"name": "x", "program": "disc/P.ELF"}
+        for name, data, extra in (("outside", good, "disc/../../out.txt"), ("program", {**good, "program": "../../x"}, None),
+                                  ("fix", {**good, "fixes": [{"kind": "ret0", "addr": "0", "handler": "", "note": ""}]}, None),
+                                  ("name", {**good, "names": {"00100000": "a;b"}}, None), ("text", [1], None)):
+            file = Path(HOME.name) / f"{name}.zip"
+            with zipfile.ZipFile(file, "w") as out:
+                out.writestr("project.json", json.dumps(data))
+                out.writestr("disc/P.ELF", (ROOT / "demo" / "demo.elf").read_bytes())
+                if extra:
+                    out.writestr(extra, "x")
+            self.api("start", what="new", source=str(file), make=False)
+            self.assertIn("damaged", self.finish()["error"], name)
+        self.assertEqual(self.api("state")["projects"], [])
+
+    def test_a_project(self):
+        self.api("start", what="new", source=str(ROOT / "demo" / "demo.elf"), name="Test <b>", make=False)
+        job = self.finish()
         self.assertEqual((job["state"], job["project"]), ("done", "test-b"), job)
         self.assertEqual([p["name"] for p in self.api("state")["projects"]], ["Test <b>"])
         self.assertEqual(self.api("project", slug="test-b")["steps"]["analyzed"], False)

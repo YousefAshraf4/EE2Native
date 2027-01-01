@@ -10,7 +10,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import analysis, disasm, engine, modules
+from . import analysis, bundle, disasm, engine, modules
 from .elf import Elf, ElfError
 from .iso import Disc, DiscError, boot_program, serial_of
 from .jobs import JobError
@@ -46,6 +46,14 @@ def _keep_own_library(config):
     return re.sub(r"(?m)^patch_cache = .*$", lambda line: line[0] + "\nstub_known_names = false", config)
 
 
+def existing(path):
+    """The file or folder that the user named."""
+    path = Path(os.path.expanduser(str(path).strip().strip('"'))).resolve()
+    if not path.exists():
+        raise JobError(f"There is nothing at {path}.")
+    return path
+
+
 def write_if_changed(path, text):
     path = Path(path)
     data = text.encode("utf-8")
@@ -69,6 +77,8 @@ def list_projects():
 
 
 class Project:
+    whole_disc = True                  # the website only takes the programs: nothing runs there
+
     def __init__(self, slug):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug or ""):
             raise JobError("That is not a project name.")
@@ -118,18 +128,18 @@ class Project:
                       "built": self.exe.is_file(), "picture": self.data.get("last", {}).get("picture", 0)},
             "last": self.data.get("last", {}), "fixes": self.data.get("fixes", []),
             "patches": self.data.get("patches", []), "functions": self.data.get("functions", 0),
-            "candidates": self.data.get("candidates", []),
+            "candidates": self.data.get("candidates", []), "partial": self.data.get("partial", False),
         }
 
     # ---- import ------------------------------------------------------------------------------
 
     @staticmethod
     def create(job, source, name=""):
-        source = Path(os.path.expanduser(str(source).strip().strip('"'))).resolve()
-        if not source.exists():
-            raise JobError(f"There is nothing at {source}.")
+        source = existing(source)
         job.say("Reading the source")
-        name = name.strip() or re.sub(r"[_]+", " ", source.stem if source.is_file() else source.name)
+        given = name.strip()
+        name = given or (bundle.name_of(source) if bundle.is_bundle(source) else
+                         re.sub(r"[_]+", " ", source.stem if source.is_file() else source.name))
         slug, number = slugify(name), 2
         while (engine.PROJECTS / slug).exists():
             slug, number = f"{slugify(name)}-{number}", number + 1
@@ -147,6 +157,8 @@ class Project:
                 if magic == b"\x7fELF":
                     shutil.copyfile(source, disc / source.name)
                     data["program"] = f"disc/{source.name}"
+                elif bundle.is_bundle(source):
+                    data.update(bundle.load(source, folder), **({"name": name} if given else {}))
                 else:
                     Project._import_disc(job, source, folder, disc, data)
             elf = Elf(folder / data["program"])
@@ -176,9 +188,13 @@ class Project:
             boot = boot_program(image.read(lbn, size))
             if boot.upper() not in table:
                 raise DiscError(f"SYSTEM.CNF names {boot}, but that file is not on the disc.")
+            if not Project.whole_disc:
+                files = [f for f in files if f[0].upper() == "SYSTEM.CNF" or image.read(f[1], 4) == b"\x7fELF"]
+                data["partial"] = len(files) < len(table)
             total = sum(size for _, _, size in files)
             free = shutil.disk_usage(folder).free
-            needed = total + (os.path.getsize(source) if image.stride != 2048 else 0)
+            converted = Project.whole_disc and image.stride != 2048
+            needed = total + (os.path.getsize(source) if converted else 0)
             if needed + (1 << 30) > free:
                 raise DiscError(f"Not enough disk space: this disc needs {needed / 1e9:.1f} GB and {free / 1e9:.1f} GB "
                                 "is free.")
@@ -194,7 +210,7 @@ class Project:
             data["program"] = f"disc/{table[boot.upper()][0]}"
             if image.stride == 2048:
                 data["image"] = str(source)
-            else:
+            elif converted:
                 job.say("Converting the raw disc image")
                 image.to_iso(folder / "disc.iso", lambda at, of: (job.check(), job.log(f"{at * 100 // of}%")))
                 data["image"] = "disc.iso"
@@ -210,7 +226,16 @@ class Project:
                 raise JobError("This folder has no SYSTEM.CNF. Choose the disc image or the program file itself.")
             boot = programs[0].name
         job.say("Copying the folder")
-        shutil.copytree(source, disc, dirs_exist_ok=True)
+        if Project.whole_disc:
+            shutil.copytree(source, disc, dirs_exist_ok=True)
+        else:
+            files = [p for p in source.rglob("*") if p.is_file()]
+            taken = [p for p in files if p == cnf or _is_elf(p)]
+            for path in taken:
+                target = disc / path.relative_to(source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+            data["partial"] = len(taken) < len(files)
         path = disc
         for part in boot.split("/"):
             path = next((p for p in path.iterdir() if p.name.upper() == part.upper()), None) if path.is_dir() else None
@@ -645,6 +670,9 @@ class Project:
     def run(self, job, seconds=None, autoplay=False):
         if not self.exe.is_file():
             raise JobError("Build the port first.")
+        if self.data.get("partial"):
+            raise JobError("This project has only the program of the game. Add the disc first, so that the port finds "
+                           "its other files.")
         self.write_live_files()
         self.cache.mkdir(exist_ok=True)
         snapshot = self.cache / "screen.png"
@@ -785,17 +813,17 @@ class Project:
         function = program.function_at(addr)
         if not function:
             raise JobError(f"There is no function at 0x{addr:08X}.")
-        results = self._decompile_many([function], timeout=60)
-        return next(iter(results.values()), "The decompiler gave no result.")
+        return next((text for _, text in self._decompile_many([function], timeout=60)),
+                    "This function is too large or unusual for the decompiler. The Assembly and C++ views still show it.")
 
-    def _decompile_many(self, functions, timeout=None, on_result=None, job=None):
+    def _decompile_many(self, functions, timeout=None):
+        """Yields (address, C code)."""
         if not disasm.available():
             raise JobError("Run setup first: the disassembler is not installed yet.")
         program = self.program()
         process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("m2c_worker.py")),
                                     str(engine.M2C_DIR)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
-        results = {}
         timer = threading.Timer(timeout, process.kill) if timeout else None
         if timer:
             timer.start()
@@ -812,32 +840,30 @@ class Project:
         try:
             for line in process.stdout:
                 item = json.loads(line)
-                results[item["addr"]] = item["c"]
-                if on_result:
-                    on_result(len(results))
-                if job:
-                    job.check()
+                yield item["addr"], item["c"]
         finally:
             if timer:
                 timer.cancel()
             process.kill()
             process.wait()
-        if timeout and not results:
-            raise JobError("This function is too large or unusual for the decompiler. The Assembly and C++ views still "
-                           "show it.")
-        return results
 
     def decompile_all(self, job):
+        for _ in self.decompile_steps(job):
+            job.check()
+        return self.dir / "decompiled"
+
+    def decompile_steps(self, job):
+        """The work of `decompile_all`, one function at a time."""
         program = self.program()
         job.say(f"Decompiling {len(program.functions)} functions")
-        shown = [time.time()]
-
-        def progress(count):
-            if time.time() - shown[0] > 2:
-                shown[0] = time.time()
-                job.log(f"{count} of {len(program.functions)}")
+        shown, results = time.time(), {}
         functions = [(s, e) for s, e, _ in program.functions]
-        results = self._decompile_many(functions, on_result=progress, job=job)
+        for start, text in self._decompile_many(functions):
+            results[start] = text
+            if time.time() - shown > 2:
+                shown = time.time()
+                job.log(f"{len(results)} of {len(functions)}")
+            yield
         folder = self.dir / "decompiled"
         shutil.rmtree(folder, ignore_errors=True)
         clean = 0
@@ -853,8 +879,8 @@ class Project:
         macros = engine.M2C_DIR / "m2c_macros.h"
         if macros.is_file():
             shutil.copyfile(macros, folder / "c" / "m2c_macros.h")
-        job.log(f"{clean} of {len(functions)} functions decompiled cleanly. Files are in {folder}")
-        return folder
+        job.log(f"{clean} of {len(functions)} functions decompiled cleanly.")
+        job.log(f"Files are in {folder}")
 
     def generated_code(self, addr):
         program = self.program()

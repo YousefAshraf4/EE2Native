@@ -4,7 +4,7 @@ import errno
 import os
 import sys
 
-from . import __version__, engine
+from . import __version__, bundle, engine
 from .jobs import JobError, run_here
 
 
@@ -35,6 +35,8 @@ def main(argv=None):
             (("source",), {}), (("--name",), {"default": ""}),
             (("--make",), {"action": "store_true", "help": "also analyse, recompile and build it"}))
     command("make", "analyse, recompile and build", project)
+    command("disc", "add the disc to a project that was started on the website", project,
+            (("source",), {"help": "disc image, or folder with its files"}))
     command("run", "run the port", project, (("--seconds",), {"type": int, "help": "stop after this long"}),
             (("--autoplay",), {"action": "store_true", "help": "press Start and Cross in turn"}))
     command("autofix", "run, apply fixes and repeat", project, (("--rounds",), {"type": int, "default": 12}),
@@ -107,6 +109,7 @@ def _run(o):
         if o.address is None:
             raise JobError(f"There is no function called {text}. `functions {o.project}` lists them.")
     jobs = {"make": p.make, "decompile": p.decompile_all,
+            "disc": lambda job: bundle.add_disc(p, job, o.source),
             "run": lambda job: p.run(job, o.seconds, o.autoplay),
             "autofix": lambda job: p.autofix(job, o.rounds, o.seconds),
             "export": lambda job: p.export(job, o.with_disc)}

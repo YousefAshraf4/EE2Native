@@ -1,6 +1,8 @@
 """R5900 disassembly, for reading and as input for the decompiler."""
 import re
 
+from . import engine  # noqa: F401  (it adds the folder that setup installs into)
+
 try:
     import rabbitizer
 except ImportError:                  # installed by setup

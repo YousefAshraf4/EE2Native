@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Open a PS2 game or program in your browser, read its code as C and translate it to C++. Nothing to install, and your files stay on your computer.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'">
+<title>EE2Native</title>
+<link rel="stylesheet" href="style.css">
+<script src="page.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header id="top"></header>
+<main id="page" tabindex="-1">
+<div class="stack wide"><h1>EE2Native</h1>
+<p>Open a PS2 game or program, read its code as C, and translate it to C++ for a PC port.</p>
+<p class="soft" id="starting" role="status">Starting. The first visit downloads about 10 MB…</p></div>
+</main>
+<section id="log" aria-label="Log" hidden></section>
+<div id="toasts" role="status" aria-live="polite"></div>
+<noscript>EE2Native needs JavaScript.</noscript>
+</body>
+</html>

@@ -106,3 +106,8 @@ endif()
 if(PS2X_BUILD_STUDIO)
     add_subdirectory("ps2xStudio")
 endif()
+
+# The website runs the recompiler in the browser; its tools are made from the same sources.
+if(EMSCRIPTEN)
+    add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../site" site)
+endif()
