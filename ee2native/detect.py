@@ -147,6 +147,8 @@ class _Reader:
                 high[rt] = low << 16
             elif op == 0x0B:
                 bound = low
+            elif op == 0x0C and not low & (low + 1):          # andi with 3, 7, 15 and so on
+                bound = low + 1
             elif op in (9, 0x0D, 0x19) and rs in high:
                 places.append((high[rs] | low) if op == 0x0D else high[rs] + _signed(low))
             elif op == 0 and word & 63 in (0x21, 0x2D):       # addu moves the upper half along with the index
@@ -159,7 +161,7 @@ class _Reader:
             targets = []
             for n in range(bound if bound and bound <= 1024 else 1024):
                 value = self.load(place + n * 4)
-                if value is None or value & 3 or not self.lo + begin * 4 <= value < self.lo + min(begin + 0x8000, self.end) * 4:
+                if value is None or value & 3 or not self.lo + begin * 4 < value < self.lo + min(begin + 0x8000, self.end) * 4:
                     break
                 if self._start_between(begin, (value - self.lo) >> 2):
                     break

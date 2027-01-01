@@ -329,6 +329,7 @@ namespace ps2_sif_wire
                     for (uint32_t i = 0u; i < data.size(); ++i)
                         if (uint8_t *to = getMemPtr(rdram, p[9] + i))
                             *to = data[i];
+                runtime->noteLoaded(p[9], data.size());
                 queue(kEnd, p[3], {p[4], p[5], p[6], p[7], kReadData, 0u, 0u, 0u});
                 break;
             }

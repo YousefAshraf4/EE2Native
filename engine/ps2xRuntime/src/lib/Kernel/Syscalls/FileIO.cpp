@@ -124,6 +124,7 @@ namespace ps2_syscalls
         if (bytesRead > 0)
         {
             ps2TraceGuestRangeWrite(rdram, bufAddr, static_cast<uint32_t>(bytesRead), "fioRead", ctx);
+            runtime->noteLoaded(bufAddr, bytesRead);
         }
 
         {

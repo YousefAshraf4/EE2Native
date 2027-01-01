@@ -243,7 +243,10 @@ void PS2Runtime::interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtim
             return;
         }
 
-        if (flow == Flow::Call && (translated(target) || !runtime->canInterpret(target)))
+        const bool leaves = translated(target) || runtime->loadedFunction(target) != nullptr || !runtime->canInterpret(target);
+        if (flow == Flow::Call && !leaves)
+            runtime->noteInterpreted(target);
+        if (flow == Flow::Call && leaves)
         {
             if (!runtime->dispatchGuestBranch(rdram, ctx, target, pc, pc + 8u, GuestBranchKind::IndirectCall, "interpreter"))
                 return;
@@ -251,10 +254,13 @@ void PS2Runtime::interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtim
             continue;
         }
         ctx->pc = target;
-        if (translated(target) || !runtime->canInterpret(target))
+        if (leaves)
             return; // back to translated code, or to nowhere, which the scheduler reports
         if ((target <= pc || flow == Flow::Call) && runtime->eeCheckpointDue())
+        {
+            runtime->m_interpreterPaused = target;
             return;
+        }
         pc = target;
     }
 }

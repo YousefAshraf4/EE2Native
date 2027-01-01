@@ -316,6 +316,8 @@ namespace ps2_stubs
         if (ok)
         {
             g_cdStreamingLbn = selected.lbn + selected.sectors;
+            if (runtime)
+                runtime->noteLoaded(selected.buf, clampReadBytes(selected.sectors, selected.buf & PS2_RAM_MASK));
             setReturnS32(ctx, 1); // command accepted/success
             return;
         }

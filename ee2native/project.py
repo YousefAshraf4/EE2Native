@@ -10,7 +10,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import analysis, disasm, engine
+from . import analysis, disasm, engine, modules
 from .elf import Elf, ElfError
 from .iso import Disc, DiscError, boot_program, serial_of
 from .jobs import JobError
@@ -491,7 +491,56 @@ class Project:
         if not (output / "register_functions.cpp").is_file():
             raise JobError("The recompiler produced no code for this program.")
         job.log(f"{sum(1 for _ in output.glob('*.cpp'))} C++ files, {len(warnings)} notes in recompile-warnings.txt")
+        for module in self.modules().modules:
+            self._translate_module(job, module)
         self.sync_generated(job)
+
+    # ---- code outside the main program ---------------------------------------------------------
+
+    def modules(self):
+        return modules.Store(self.dir / "modules")
+
+    def _translate_module(self, job, module):
+        """The same steps as for the main program, for code that the game loads."""
+        store = self.modules()
+        program, folder = store.path(module), store.folder / module["name"]
+        config, output = folder / "engine.toml", folder / "output"
+        tools = [engine.find_tool(name) for name in ("ps2_analyzer", "ps2_recomp")]
+        stamp = json.dumps([module, [tool.stat().st_mtime_ns for tool in tools]])
+        if (folder / "done.json").is_file() and (folder / "done.json").read_text(encoding="utf-8") == stamp:
+            return
+        what = module["program"] or f"the code at 0x{module['functions'][0][0]:08X}"
+        job.say(f"Translating {what}")
+        listed = folder / "functions.csv"
+        listed.write_text(_function_list([(s, e, f"sub_{s:08X}") for s, e, _ in module["functions"]]), encoding="utf-8")
+        config.unlink(missing_ok=True)
+        job.run([tools[0], program, config, f"--functions={listed.as_posix()}"], cwd=folder, quiet=True,
+                on_line=lambda text: False, fail="The recompiler could not analyse this code.")
+        text = config.read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^ghidra_output = .*$", lambda _: f"ghidra_output = {json.dumps(listed.as_posix())}", text)
+        text = re.sub(r"(?m)^output = .*$", lambda _: f"output = {json.dumps(output.as_posix() + '/')}", text)
+        entries = "".join(f'  "ee2n_entry@0x{addr:08X}",\n' for addr in module["entries"])
+        text = re.sub(r"(?m)^entry_points = \[\n", lambda m: m[0] + entries, text)
+        config.write_text(text, encoding="utf-8")
+        shutil.rmtree(output, ignore_errors=True)
+        output.mkdir()
+        job.run([tools[1], config], cwd=folder, quiet=True, on_line=lambda text: None if "[error]" in text else False,
+                fail=f"The recompiler could not translate {what}. The lines above say why.")
+        (folder / "done.json").write_text(stamp, encoding="utf-8")
+
+    def _learn_modules(self, job, found):
+        """Keeps the code that the game loaded in the last run. `found` is [(address, number of the memory copy)]."""
+        new, copies = 0, self.cache / "copies"
+        store = self.modules()
+        elf = self.program().elf
+        for path in sorted(copies.glob("*.bin"), key=lambda p: int(p.stem)):
+            entries = {addr for addr, copy in found if copy == int(path.stem)}
+            if entries and path.stat().st_size == modules.RAM:
+                new += store.learn(path.read_bytes(), elf, entries)
+        shutil.rmtree(copies, ignore_errors=True)
+        if new:
+            job.log(f"The game loaded code while it ran. {new} functions of it are ready to be translated.")
+        return new
 
     def _hooks(self):
         found = set()
@@ -529,6 +578,13 @@ class Project:
                     text = '#include "ee2n.h"\n' + hooked
             keep.add(name)
             write_if_changed(target / name, text)
+        store = self.modules()
+        for module in store.modules:
+            made = store.folder / module["name"] / "output"
+            if (made / "register_functions.cpp").is_file():
+                for name, text in modules.port_files(module, made).items():
+                    keep.add(name)
+                    write_if_changed(target / name, text)
         for path in target.iterdir():
             if path.name not in keep:
                 path.unlink()
@@ -594,7 +650,10 @@ class Project:
         snapshot = self.cache / "screen.png"
         snapshot.unlink(missing_ok=True)
         triage = job.triage = Triage(self.program(), self._stub_address)
-        env = {"EE2N_REPORT": "1", "EE2N_SNAPSHOT": str(snapshot)}
+        copies = self.cache / "copies"                        # of the memory, when the game loads more code
+        shutil.rmtree(copies, ignore_errors=True)
+        copies.mkdir()
+        env = {"EE2N_REPORT": "1", "EE2N_SNAPSHOT": str(snapshot), "EE2N_MEMORY_COPIES": str(copies)}
         if autoplay:
             env["EE2N_AUTOPLAY"] = "1"
         command = [self.exe, self.elf_path] + ([self.image] if self.image else [])
@@ -603,6 +662,7 @@ class Project:
             if not job.timed_out:
                 triage.exit_code = code
         finally:
+            triage.new_code = self._learn_modules(job, triage.loaded)
             report = triage.report()
             self.data = json.loads(self.file.read_text(encoding="utf-8"))
             self.data["last"] = {**report, "when": time.time()}
@@ -640,6 +700,11 @@ class Project:
                 for fix in new:
                     self.add_fix("entry", fix["addr"], note="found by a test run")
                 job.log(f"Adding {len(new)} entry point(s) and building again.")
+                self.recompile(job)
+                self.build(job)
+                continue
+            if any(p["kind"] == "overlay" and p["auto"] for p in report["problems"]):
+                job.log("Translating the code that the game loaded, and building again.")
                 self.recompile(job)
                 self.build(job)
                 continue

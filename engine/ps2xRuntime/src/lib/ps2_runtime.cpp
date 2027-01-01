@@ -1202,6 +1202,8 @@ bool PS2Runtime::hasFunction(uint32_t address) const
     return hasRecompiledFunction(address) || canInterpret(address);
 }
 
+bool ps2InterpretsEverything(); // in ps2_interpreter.cpp
+
 void PS2Runtime::rememberCode()
 {
     m_staleFunctions.clear();
@@ -1216,8 +1218,108 @@ void PS2Runtime::rememberCode()
     m_translatedCode.assign(code, code + (end - base));
 }
 
+namespace
+{
+    std::vector<PS2Runtime::CodeModule> &codeModules()
+    {
+        static std::vector<PS2Runtime::CodeModule> modules; // filled before main() by the translated modules
+        return modules;
+    }
+}
+
+bool PS2Runtime::addCodeModule(const CodeModule &module)
+{
+    codeModules().push_back(module);
+    return true;
+}
+
+uint64_t PS2Runtime::hashCode(const uint8_t *code, size_t size)
+{
+    uint64_t hash = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i + 4u <= size; i += 4u)
+    {
+        uint32_t word;
+        std::memcpy(&word, code + i, sizeof(word));
+        hash = (hash ^ word) * 0x100000001B3ull;
+    }
+    return hash;
+}
+
+PS2Runtime::RecompiledFunction PS2Runtime::loadedFunction(uint32_t address)
+{
+    if (codeModules().empty() || ps2InterpretsEverything())
+        return nullptr;
+    const auto [known, first] = m_loadedCode.try_emplace(address, nullptr);
+    if (!first)
+        return known->second;
+    for (const CodeModule &module : codeModules())
+    {
+        const uint32_t slot = (address - module.base) / 4u;
+        if (address < module.base || (address & 3u) != 0u || slot >= module.slots || module.table[slot] == nullptr)
+            continue;
+        const auto *end = module.functions + module.count;
+        const auto *owner = std::upper_bound(module.functions, end, address, [](uint32_t at, const CodeModule::Function &function)
+                                             { return at < function.start; });
+        if (owner == module.functions || address >= (--owner)->end || owner->end > PS2_RAM_SIZE)
+            continue;
+        if (hashCode(m_memory.getRDRAM() + owner->start, owner->end - owner->start) == owner->hash)
+        {
+            known->second = module.table[slot];
+            break;
+        }
+    }
+    return known->second;
+}
+
+void PS2Runtime::noteLoaded(uint32_t address, size_t size)
+{
+    ++m_codeGeneration;
+    address &= PS2_RAM_MASK;
+    for (const CodeModule &module : codeModules())
+    {
+        if (address < module.base + module.slots * 4u && module.base < address + size)
+        {
+            m_loadedCode.clear();
+            return;
+        }
+    }
+}
+
+// Says once for every place, and every code found there, that it is interpreted. When EE2Native runs the port, it also
+// gets a copy of the memory, to translate what the game has loaded.
+void PS2Runtime::noteInterpreted(uint32_t address)
+{
+    const uint32_t physical = address & PS2_RAM_MASK;
+    const uint8_t *code = m_memory.getRDRAM() + physical;
+    const uint64_t key = hashCode(code, std::min<uint32_t>(64u, PS2_RAM_SIZE - physical)) ^ address;
+    if (m_interpretedEntries.size() >= 4096u || !m_interpretedEntries.insert(key).second)
+        return;
+    // The same code as at the start means that the recompiler did not see a function here.
+    const uint32_t offset = address - g_ps2RecompiledFunctionTableBase;
+    if (address >= g_ps2RecompiledFunctionTableBase && offset + 4u <= m_translatedCode.size() &&
+        std::memcmp(code, m_translatedCode.data() + offset, 4u) == 0)
+    {
+        std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec << ", not translated" << std::endl;
+        return;
+    }
+    static const char *const folder = std::getenv("EE2N_MEMORY_COPIES");
+    constexpr uint32_t kMostCopies = 16u;
+    if (folder != nullptr && m_savedGeneration != m_codeGeneration && m_savedCopies < kMostCopies)
+    {
+        m_savedGeneration = m_codeGeneration;
+        const std::filesystem::path path = std::filesystem::path(folder) / (std::to_string(++m_savedCopies) + ".bin");
+        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(m_memory.getRDRAM()), PS2_RAM_SIZE);
+    }
+    std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec << ", loaded by the game";
+    if (m_savedGeneration == m_codeGeneration)
+        std::cerr << ", copy " << m_savedCopies;
+    std::cerr << std::endl;
+}
+
 void PS2Runtime::refreshCode()
 {
+    ++m_codeGeneration;
+    m_loadedCode.clear();
     const uint32_t size = static_cast<uint32_t>(m_translatedCode.size());
     if (size == 0u)
         return;
@@ -1352,8 +1454,6 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
     }
 }
 
-bool ps2InterpretsEverything(); // in ps2_interpreter.cpp
-
 PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
 {
     pushDispatchPc(address);
@@ -1369,15 +1469,11 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
     }
     if (canInterpret(address))
     {
-        if (m_interpretedEntries.size() < 256u && m_interpretedEntries.insert(address).second)
-        {
-            // The same code as at the start means that the recompiler did not see a function here.
-            const uint32_t offset = address - g_ps2RecompiledFunctionTableBase;
-            const bool missed = address >= g_ps2RecompiledFunctionTableBase && offset + 4u <= m_translatedCode.size() &&
-                                std::memcmp(m_memory.getRDRAM() + address, m_translatedCode.data() + offset, 4u) == 0;
-            std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec
-                      << (missed ? ", not translated" : ", loaded by the game") << std::endl;
-        }
+        if (const RecompiledFunction loaded = loadedFunction(address))
+            return loaded;
+        if (address != m_interpreterPaused)
+            noteInterpreted(address);
+        m_interpreterPaused = 0u;
         return &PS2Runtime::interpret;
     }
 

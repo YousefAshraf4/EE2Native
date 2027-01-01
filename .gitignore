@@ -7,6 +7,7 @@
 *.elf
 *.ELF
 !demo/*.elf
+!tests/loader/disc/*
 
 __pycache__/
 *.pyc

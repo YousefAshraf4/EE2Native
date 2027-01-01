@@ -336,6 +336,25 @@ public:
         SkipCallDebug = 3,
     };
 
+    // Code that the game loads while it runs, translated beforehand. Several modules may share an address, so a
+    // function is used only while memory holds the code that it was translated from.
+    struct CodeModule
+    {
+        struct Function
+        {
+            uint32_t start;
+            uint32_t end;
+            uint64_t hash;
+        };
+        uint32_t base;
+        uint32_t slots;
+        const RecompiledFunction *table; // one entry per instruction from `base` on
+        const Function *functions;       // in the order of their addresses
+        uint32_t count;
+    };
+    static bool addCodeModule(const CodeModule &module);
+    static uint64_t hashCode(const uint8_t *code, size_t size);
+
     bool replaceFunction(uint32_t address, RecompiledFunction func);
     // TODO remove this later need to update all tests
     bool registerFunction(uint32_t address, RecompiledFunction func);
@@ -343,11 +362,15 @@ public:
     // Whether the address can run at all: as translated code, or by interpreting what is in memory there.
     bool hasFunction(uint32_t address) const;
     bool hasRecompiledFunction(uint32_t address) const;
+    RecompiledFunction loadedFunction(uint32_t address);
+    void noteInterpreted(uint32_t address);
     bool canInterpret(uint32_t address) const;
     static void interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     // Games load code over other code. This compares the translated part of memory with what was translated, and
     // interprets the functions that changed until the old code is back.
     void refreshCode();
+    // To be called when something other than the processor wrote to memory: it may be code.
+    void noteLoaded(uint32_t address, size_t size);
     void rememberCode();
     // Functions put in by hand may leave the program counter alone; they return like any other.
     bool isReplaced(uint32_t address) const { return !m_replacedFunctions.empty() && m_replacedFunctions.contains(address); }
@@ -545,7 +568,12 @@ private:
     std::vector<uint8_t> m_translatedCode;
     std::vector<std::pair<uint32_t, RecompiledFunction>> m_staleFunctions;
     std::unordered_set<uint32_t> m_replacedFunctions;
-    std::unordered_set<uint32_t> m_interpretedEntries;
+    std::unordered_set<uint64_t> m_interpretedEntries;
+    std::unordered_map<uint32_t, RecompiledFunction> m_loadedCode; // what was found in the modules since the last load
+    uint32_t m_codeGeneration = 1u;                                // goes up when code may have been loaded
+    uint32_t m_savedGeneration = 0u;
+    uint32_t m_savedCopies = 0u;
+    uint32_t m_interpreterPaused = 0u; // the interpreter goes on there; the game did not call this place
     bool m_reportedChangedCode = false;
     std::atomic<bool> m_stopRequested{false};
     DebugUiCallback m_debugUiInitCallback = nullptr;

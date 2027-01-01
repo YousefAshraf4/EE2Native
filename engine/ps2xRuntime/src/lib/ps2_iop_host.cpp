@@ -163,6 +163,7 @@ bool PS2IopHostAdapter::writeGuest(uint32_t address, const void *source, size_t 
         uint8_t *const rdram = m_activeRdram ? m_activeRdram : m_runtime.memory().getRDRAM();
         ps2TraceGuestRangeWrite(rdram, address, static_cast<uint32_t>(size), "IopHost::writeGuest", nullptr);
         std::memcpy(destination, source, size);
+        m_runtime.noteLoaded(address, size);
     }
     return true;
 }

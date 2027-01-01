@@ -1259,6 +1259,39 @@ void register_ps2_runtime_expansion_tests()
             t.Equals(mem.vif1_regs.itop, 0x21u, "MSCNT should keep latching ITOP from ITOPS");
         });
 
+        tc.Run("code loaded to the same place runs its own translation", [](TestCase &t)
+        {
+            constexpr uint32_t kBase = 0x01E00000u;
+            static const uint32_t codeA[4] = {0x24020001u, 0x03E00008u, 0u, 0u}; // return 1
+            static const uint32_t codeB[4] = {0x24020002u, 0x03E00008u, 0u, 0u}; // return 2
+            static const uint32_t codeC[4] = {0x24020003u, 0x03E00008u, 0u, 0u}; // return 3, not translated
+            static const PS2Runtime::RecompiledFunction tableA[4] = {&testResumeOwnerFallbackHandler};
+            static const PS2Runtime::RecompiledFunction tableB[4] = {&testResumeNextFunctionHandler};
+            const auto hash = [](const uint32_t (&code)[4])
+            { return PS2Runtime::hashCode(reinterpret_cast<const uint8_t *>(code), sizeof(code)); };
+            static const PS2Runtime::CodeModule::Function functionA{kBase, kBase + 16u, hash(codeA)};
+            static const PS2Runtime::CodeModule::Function functionB{kBase, kBase + 16u, hash(codeB)};
+            PS2Runtime::addCodeModule({kBase, 4u, tableA, &functionA, 1u});
+            PS2Runtime::addCodeModule({kBase, 4u, tableB, &functionB, 1u});
+
+            PS2Runtime runtime;
+            t.IsTrue(runtime.memory().initialize(), "PS2Memory initialize should succeed");
+            uint8_t *const place = runtime.memory().getRDRAM() + kBase;
+            const auto load = [&](const uint32_t (&code)[4])
+            {
+                std::memcpy(place, code, sizeof(code));
+                runtime.noteLoaded(kBase, sizeof(code));
+                return runtime.lookupFunction(kBase);
+            };
+            t.IsTrue(load(codeA) == &testResumeOwnerFallbackHandler, "the first module should be found by its code");
+            t.IsTrue(load(codeB) == &testResumeNextFunctionHandler, "the second module should replace it");
+            t.IsTrue(load(codeC) == &PS2Runtime::interpret, "unknown code should be interpreted");
+            std::memcpy(place, codeA, sizeof(codeA)); // as when the game unpacks code itself
+            runtime.refreshCode();
+            t.IsTrue(runtime.lookupFunction(kBase) == &testResumeOwnerFallbackHandler, "FlushCache should look again");
+            t.IsTrue(runtime.lookupFunction(kBase + 4u) == &PS2Runtime::interpret, "a place without an entry is interpreted");
+        });
+
         tc.Run("GS FINISH arrives after a program had time to clear the status", [](TestCase &t)
         {
             PS2Runtime runtime;

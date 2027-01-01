@@ -8,7 +8,7 @@ _STUB = re.compile(rf"Unimplemented PS2 stub called\. name=(\S+) PC={_HEX}, RA={
 _SYSCALL = re.compile(rf"Unimplemented PS2 syscall called\. PC={_HEX}, RA={_HEX}.*Chosen={_HEX}")
 _RPC = re.compile(rf"\[IOP/RPC trace:unhandled\] sid={_HEX} rpc={_HEX} pc={_HEX}")
 _LBN = re.compile(rf"sceCdRead unresolved LBN {_HEX}")
-_INTERPRETED = re.compile(rf"\[code\] interpreting {_HEX}, (not translated|loaded by the game)")
+_INTERPRETED = re.compile(rf"\[code\] interpreting {_HEX}, (not translated|loaded by the game)(?:, copy (\d+))?")
 _VU = re.compile(rf"\[VU([01])\] (.+?)\s*$")
 _EXCEPTION = re.compile(r"Error during program execution: (.+)|\[terminate\] std::exception: (.+)|\[ee2n\] fatal: (.+)")
 
@@ -30,6 +30,8 @@ class Triage:
         self.running = False
         self.exit_code = None
         self.crash = None                # (what happened, where in the game's code)
+        self.loaded = []                 # (address, memory copy) of code that is not in the main program
+        self.new_code = 0                # how many functions of that are not translated yet
 
     def _add(self, key, kind, title, detail, fixes=(), auto=False):
         found = self.problems.get(key)
@@ -79,9 +81,7 @@ class Triage:
                       [{"kind": "entry", "addr": target, "label": "Add this entry point"}]
                       if self.program.in_code(target) else [], auto=True)
         elif match:
-            self._add(("overlay",), "overlay", "The game loads more code while it runs",
-                      f"The first such code is at 0x{int(match[1], 16):08X}. The port interprets it, which works but is "
-                      "much slower than translated code.")
+            self.loaded.append((int(match[1], 16), int(match[3] or 0)))
         match = _VU.search(text)
         if match:
             self._add(("vu", match[2][:40]), "vu", f"Vector unit {match[1]} could not run a program",
@@ -144,6 +144,15 @@ class Triage:
 
     def report(self):
         problems = [dict(p) for p in self.problems.values()]
+        if self.loaded:
+            first = min(addr for addr, _ in self.loaded)
+            problems.append({
+                "kind": "overlay", "title": "The game loads more code while it runs",
+                "detail": f"The port met such code at 0x{first:08X} and interpreted it. That works, but it is much slower. "
+                          + ("EE2Native kept the code. Build the port again to translate it." if self.new_code else
+                             "EE2Native could not find functions in it."),
+                "fixes": [],
+                "auto": bool(self.new_code), "count": len(self.loaded)})
         stuck = self.stall()
         if stuck:
             function, callers = stuck

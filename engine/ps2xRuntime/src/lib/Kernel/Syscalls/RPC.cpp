@@ -655,7 +655,7 @@ namespace ps2_syscalls
             }
 
             uint32_t callbackFunction = endFunction;
-            if (!runtime->hasRecompiledFunction(callbackFunction) && callbackFunction >= 0x10000u &&
+            if (!runtime->hasFunction(callbackFunction) && callbackFunction >= 0x10000u &&
                 runtime->hasRecompiledFunction(callbackFunction - 0x10000u))
             {
                 callbackFunction -= 0x10000u;
