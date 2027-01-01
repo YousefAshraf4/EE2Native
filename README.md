@@ -2,6 +2,8 @@
 
 EE2Native is a reverse engineering and static recompilation toolkit for the PlayStation 2. It translates a game's original Emotion Engine machine code into C++ that can be compiled as a native PC program, rather than emulating the console.
 
+The name says what it does. *EE* is the **Emotion Engine**, the main processor of the PS2: Emotion Engine code goes in, a native program comes out.
+
 It brings the whole porting workflow into one tool: disc import, code browsing, decompilation, recompilation, building, running and crash analysis. Its recompilation engine, in the [engine](engine) folder, is based on the open-source [PS2Recomp](https://github.com/ran-j/PS2Recomp) project and developed further here.
 
 ![The window of EE2Native with the demo program running as a PC program](docs/window.png)

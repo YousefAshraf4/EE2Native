@@ -1,6 +1,6 @@
 # How to use EE2Native
 
-This guide takes you from a PlayStation 2 disc image to a program that runs on your PC, then shows how to read and change the game's code.
+This guide takes you from a PlayStation 2 disc image to a program that runs on your PC, then shows how to read and change the game's code. The *EE* in EE2Native stands for the Emotion Engine, the PS2's main processor.
 
 EE2Native opens as a page in your browser. The page comes from your own computer and nothing leaves it. Every step also exists as a command, for people who prefer to type or want to write scripts.
 
