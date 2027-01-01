@@ -8,6 +8,8 @@ _STUB = re.compile(rf"Unimplemented PS2 stub called\. name=(\S+) PC={_HEX}, RA={
 _SYSCALL = re.compile(rf"Unimplemented PS2 syscall called\. PC={_HEX}, RA={_HEX}.*Chosen={_HEX}")
 _RPC = re.compile(rf"\[IOP/RPC trace:unhandled\] sid={_HEX} rpc={_HEX} pc={_HEX}")
 _LBN = re.compile(rf"sceCdRead unresolved LBN {_HEX}")
+_INTERPRETED = re.compile(rf"\[code\] interpreting {_HEX}, (not translated|loaded by the game)")
+_VU = re.compile(rf"\[VU([01])\] (.+?)\s*$")
 _EXCEPTION = re.compile(r"Error during program execution: (.+)|\[terminate\] std::exception: (.+)|\[ee2n\] fatal: (.+)")
 
 _CRASH = re.compile(rf"\[ee2n:crash\] (.+), game code at {_HEX}")
@@ -65,9 +67,25 @@ class Triage:
             else:
                 caller = self.program.function_at(source)
                 self._add(("wild", source), "wild", f"Jump out of the program, to 0x{target:08X}",
-                          f"{name(source)} jumps to an address with no program code. The game may load more code from "
-                          "the disc there (an overlay, not supported yet), or an earlier problem left a bad pointer.",
+                          f"{name(source)} jumps to an address with no program code. An earlier problem probably left "
+                          "a bad pointer.",
                           self._skips(caller))
+        match = _INTERPRETED.search(text)
+        if match and match[2] == "not translated":
+            target = int(match[1], 16)
+            self._add(("missing", target), "missing", f"Code at 0x{target:08X} runs slowly",
+                      f"The recompiler did not see {name(target)} as a place to enter, so the port interprets it "
+                      "instead. That works, but it is much slower. Adding it and recompiling makes it fast.",
+                      [{"kind": "entry", "addr": target, "label": "Add this entry point"}]
+                      if self.program.in_code(target) else [], auto=True)
+        elif match:
+            self._add(("overlay",), "overlay", "The game loads more code while it runs",
+                      f"The first such code is at 0x{int(match[1], 16):08X}. The port interprets it, which works but is "
+                      "much slower than translated code.")
+        match = _VU.search(text)
+        if match:
+            self._add(("vu", match[2][:40]), "vu", f"Vector unit {match[1]} could not run a program",
+                      f"The engine says: {match[2]}. Parts of the picture may be missing.")
         match = _STUB.search(text)
         if match:
             address = self.stub_address(match[1])

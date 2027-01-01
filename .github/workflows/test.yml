@@ -34,12 +34,17 @@ jobs:
           sudo apt-get install -y -q ninja-build libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev xvfb libgl1-mesa-dri
 
       - name: Check the tool's Python code
-        run: python -m compileall -q ee2native ee2native.py
+        run: |
+          python -m compileall -q ee2native ee2native.py
+          python -m unittest discover tests
 
       - name: Setup
         run: |
           python ee2native.py doctor
           python ee2native.py setup
+
+      - name: Find functions in a program without names
+        run: python tests/functions.py demo/demo.elf --at-least 98
 
       - name: Make a port of the demo
         env: # names in a crash report

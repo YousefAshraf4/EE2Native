@@ -4,6 +4,8 @@ EE2Native is a reverse engineering and static recompilation toolkit for the Play
 
 It brings the whole porting workflow into one tool: disc import, code browsing, decompilation, recompilation, building, running and crash analysis. Its recompilation engine, in the [engine](engine) folder, is based on the open-source [PS2Recomp](https://github.com/ran-j/PS2Recomp) project and developed further here.
 
+![The window of EE2Native with the demo program running as a PC program](docs/window.png)
+
 EE2Native includes no game files. Users must supply their own legally obtained copies.
 
 ## Quick start
@@ -11,14 +13,14 @@ EE2Native includes no game files. Users must supply their own legally obtained c
 ```
 git clone https://github.com/YousefAshraf4/EE2Native.git
 cd EE2Native
-python ee2native.py setup
-python ee2native.py new "My Game.iso" --name "My Game" --make
-python ee2native.py autofix my-game
+python ee2native.py
 ```
+
+The window opens in your browser and shows what to install. On Windows you can double-click `EE2Native.bat` instead. Every step is a command too, for example `python ee2native.py new "My Game.iso" --make`.
 
 **[Read the guide](docs/GUIDE.md)** for the programs to install first, and for how to fix, read, change and pack a port.
 
-> **In active development.** The tool runs from the command line today; a window for it is being made. It works on Windows and Linux, and it has been tested with homebrew programs, not yet with commercial games.
+> **In active development.** It works on Windows and Linux, and it has been tested with homebrew programs, not yet with commercial games.
 
 ## Licence
 

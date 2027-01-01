@@ -286,6 +286,18 @@ namespace
         ctx->vi[0] = 0;
     }
 
+    // A frame has about five million cycles. A program that runs for longer waits for something that will not come,
+    // since the game's code stands still meanwhile.
+    constexpr uint32_t MaxVuCycles = 8u * 1024u * 1024u;
+
+    void reportEndlessVuProgram(int unit, uint32_t startPC)
+    {
+        static std::atomic<int> reports{0};
+        if (reports.fetch_add(1) < 8)
+            RUNTIME_ERROR("[VU" << unit << "] the program at 0x" << std::hex << startPC << std::dec
+                                << " did not end and was stopped\n");
+    }
+
     void raiseCop0Exception(R5900Context *ctx, uint32_t exceptionCode, bool tlbRefill = false)
     {
         if (ctx->in_delay_slot)
@@ -574,9 +586,6 @@ PS2Runtime::PS2Runtime()
 
     // R0 is always zero in MIPS
     m_cpuContext.r[0] = _mm_set1_epi32(0);
-    m_cpuContext.vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
-    m_cpuContext.vu0_q = 1.0f;
-    m_cpuContext.vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
 
     // Stack pointer (SP) and global pointer (GP) will be set by the loaded ELF
 
@@ -765,6 +774,7 @@ bool PS2Runtime::syncCoreSubsystems()
     resetIop();
     m_vu0.reset();
     m_vu1.reset();
+    m_vu0.setRegistersAt4000(&m_vu1.state());
 
     m_boundRdram = rdram;
     m_boundGSVram = gsVram;
@@ -1348,7 +1358,14 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
     if (canInterpret(address))
     {
         if (m_interpretedEntries.size() < 256u && m_interpretedEntries.insert(address).second)
-            std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec << std::endl;
+        {
+            // The same code as at the start means that the recompiler did not see a function here.
+            const uint32_t offset = address - g_ps2RecompiledFunctionTableBase;
+            const bool missed = address >= g_ps2RecompiledFunctionTableBase && offset + 4u <= m_translatedCode.size() &&
+                                std::memcmp(m_memory.getRDRAM() + address, m_translatedCode.data() + offset, 4u) == 0;
+            std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec
+                      << (missed ? ", not translated" : ", loaded by the game") << std::endl;
+        }
         return &PS2Runtime::interpret;
     }
 
@@ -1651,7 +1668,9 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
     m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
                   vu0Data, PS2_VU0_DATA_SIZE,
                   m_gs, &m_memory,
-                  startPC, 0u, ctx->vu0_itop, 4096);
+                  startPC, 0u, ctx->vu0_itop, MaxVuCycles);
+    if (!m_vu0.ended())
+        reportEndlessVuProgram(0, startPC);
     copyVu0StateToContext(m_vu0.state(), ctx);
 }
 
@@ -1664,10 +1683,12 @@ void PS2Runtime::runVu1(uint32_t startPC, uint32_t top, uint32_t itop, bool resu
     m_vu1.state().tBitEnabled = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
     if (resume)
         m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                     m_gs, &m_memory, top, itop, 65536);
+                     m_gs, &m_memory, top, itop, MaxVuCycles);
     else
         m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                      m_gs, &m_memory, startPC, top, itop, 65536);
+                      m_gs, &m_memory, startPC, top, itop, MaxVuCycles);
+    if (!m_vu1.ended())
+        reportEndlessVuProgram(1, startPC);
     cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
                                (m_vu1.state().stoppedByT ? 0x0400u : 0u);

@@ -646,6 +646,12 @@ int EeScheduler::suspendThread(int id, bool interruptSafe)
     return KE_OK;
 }
 
+void EeScheduler::noteIopRequest()
+{
+    if (GuestThread *self = currentThread())
+        self->suspended = false;
+}
+
 int EeScheduler::resumeThread(int id, bool interruptSafe)
 {
     assertExecutor();

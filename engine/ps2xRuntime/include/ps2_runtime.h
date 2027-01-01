@@ -148,8 +148,10 @@ struct alignas(16) R5900Context
     {
         std::memset(this, 0, sizeof(*this));
 
-        // Initialize VU0 registers
+        // VF0 is a constant, for every thread. R always holds a number from 1 to 2.
+        vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
         vu0_q = 1.0f; // Q register usually initialized to 1.0
+        vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
 
         // Reset COP0 registers
         cop0_random = 47; // Start at maximum value

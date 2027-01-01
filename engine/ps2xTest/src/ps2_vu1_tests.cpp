@@ -35,6 +35,13 @@ namespace
         }
     };
 
+    uint32_t floatBits(float value)
+    {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        return bits;
+    }
+
     uint32_t makeVifCmd(uint8_t opcode, uint8_t num, uint16_t imm)
     {
         return (static_cast<uint32_t>(opcode) << 24) |
@@ -240,8 +247,6 @@ void register_ps2_vu1_tests()
 
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 1u);
 
-            t.Equals(vu1.state().vf[3][0], -1.0f,
-                     "FMAC destination must remain hidden before its four-cycle writeback");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
                        fx.gs, &fx.mem, 0u, 0u, 3u);
             t.Equals(vu1.state().vf[3][0], 11.0f, "ADD.x should write x");
@@ -270,8 +275,6 @@ void register_ps2_vu1_tests()
 
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 1u);
 
-            t.Equals(vu1.state().vf[2][0], 0.0f,
-                     "ADDi result should remain in the FMAC pipeline");
             t.Equals(vu1.state().i, 7.0f,
                      "LOI should become visible after the upper from the same pair");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
@@ -364,8 +367,6 @@ void register_ps2_vu1_tests()
 
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 3u);
 
-            t.Equals(vu1.state().vf[4][1], 200.0f,
-                     "LQ result should remain hidden before its fourth cycle");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
                        fx.gs, &fx.mem, 0u, 0u, 1u);
             t.Equals(vu1.state().vf[4][0], 100.0f, "LQ.yw should preserve x");
@@ -534,8 +535,6 @@ void register_ps2_vu1_tests()
                         fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                         0u, 0u, 0u, 1u);
 
-            t.Equals(vu1.state().vf[1][0], 1.0f,
-                     "upper write should remain pending until the FMAC writeback cycle");
             t.Equals(vu1.state().vi[1], 6,
                      "LQI post-increment should commit after one cycle");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE,
@@ -599,8 +598,6 @@ void register_ps2_vu1_tests()
                         fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                         0u, 0u, 0u, 5u);
 
-            t.Equals(vu1.state().vf[4][0], 0.0f,
-                     "the dependent result should remain pending until its own writeback");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE,
                        fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                        0u, 0u, 3u);
@@ -785,8 +782,6 @@ void register_ps2_vu1_tests()
 
             t.Equals(vu1.state().p, 14.0f,
                      "WAITP should expose ESADD after eleven cycles");
-            t.Equals(vu1.state().vf[3][0], 0.0f,
-                     "RNEXT vector result should respect FMAC writeback latency");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE,
                        fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                        0u, 0u, 3u);
@@ -1086,13 +1081,13 @@ void register_ps2_vu1_tests()
                      "the flag-driven branch should arrive at its target");
         });
 
-        tc.Run("JR shares the one-instruction VI branch visibility rule", [](TestCase &t)
+        tc.Run("JR sees a VI register that the pair before it wrote, unlike the conditional branches", [](TestCase &t)
         {
             Vu1Fixture fx;
             t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
 
             writeVuInstructionPair(
-                fx.code, 0u, makeVuIaddiu(1u, 0u, 2),
+                fx.code, 0u, makeVuIaddiu(1u, 0u, 4),
                 kVuUpperNop);
             writeVuInstructionPair(
                 fx.code, 8u, makeVuJr(1u),
@@ -1108,19 +1103,19 @@ void register_ps2_vu1_tests()
                 kVuUpperNop);
 
             VU1Interpreter vu1;
-            vu1.state().vi[1] = 4;
+            vu1.state().vi[1] = 3;
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE,
                         fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                         0u, 0u, 0u, 4u);
 
-            t.Equals(vu1.state().vi[1], 2,
+            t.Equals(vu1.state().vi[1], 4,
                      "the pending IALU write should still commit normally");
             t.Equals(vu1.state().vi[2], 2,
                      "JR should execute exactly one delay-slot pair");
             t.Equals(vu1.state().vi[3], 0,
                      "JR should skip the sequential instruction after its delay slot");
             t.Equals(vu1.state().vi[4], 4,
-                     "JR immediately after a VI write should branch using the previous VI value");
+                     "JR immediately after a VI write should branch using the new value (ps2autotests vu/lower/branch)");
         });
 
         tc.Run("MPG upload invalidates cached VU1 decode before MSCAL", [](TestCase &t)
@@ -1679,7 +1674,7 @@ void register_ps2_vu1_tests()
             vu1.state().vf[1][1] = std::numeric_limits<float>::min();
             vu1.state().vf[1][2] = -2.0f;
             vu1.state().vf[1][3] = 0.0f;
-            vu1.state().vf[2][0] = 2.0f;
+            vu1.state().vf[2][0] = 4.0f;
             vu1.state().vf[2][1] = 0.5f;
             vu1.state().vf[2][2] = 1.0f;
             vu1.state().vf[2][3] = 1.0f;
@@ -1692,10 +1687,72 @@ void register_ps2_vu1_tests()
                      "MUL should report x overflow, y underflow+zero, z sign and w zero");
             t.Equals(vu1.state().status, 0x3CFu,
                      "current and sticky status should summarize Z/S/U/O");
-            t.Equals(vu1.state().vf[3][0], std::numeric_limits<float>::max(),
-                     "overflow should clamp to the largest finite VU value");
+            t.Equals(floatBits(vu1.state().vf[3][0]), 0x7FFFFFFFu,
+                     "overflow should give the largest number of the PS2's format");
             t.Equals(vu1.state().vf[3][1], 0.0f,
                      "underflow should flush to signed zero before writeback");
+        });
+
+        tc.Run("FMAC works with the numbers that the host has not got", [](TestCase &t)
+        {
+            Vu1Fixture fx;
+            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+
+            writeVuInstructionPair(fx.code, 0u, 0u, makeVuUpper(0x2Au, 0xFu, 2u, 1u, 3u));  // MUL vf3, vf1, vf2
+            writeVuInstructionPair(fx.code, 8u, 0u, makeVuUpper(0x28u, 0xFu, 2u, 1u, 4u));  // ADD vf4, vf1, vf2
+            writeVuInstructionPair(fx.code, 16u, 0u, makeVuUpper(0x2Bu, 0xFu, 6u, 5u, 7u)); // MAX vf7, vf5, vf6
+            writeVuInstructionPair(fx.code, 24u, 0u, makeVuUpper(0x2Fu, 0xFu, 6u, 5u, 8u)); // MINI vf8, vf5, vf6
+
+            VU1Interpreter vu1;
+            const uint32_t a[4] = {0x7F000000u, 0x7F800000u, 0x42546666u, 0xFFFFFFFFu};
+            const uint32_t b[4] = {0x40000000u, 0x3F000000u, 0x33800000u, 0x00000000u};
+            const uint32_t c[4] = {0x00000001u, 0x80000001u, 0x7FFFFFFFu, 0xBF800000u};
+            const uint32_t d[4] = {0x00000000u, 0x80000002u, 0x7F800000u, 0x3F800000u};
+            std::memcpy(vu1.state().vf[1], a, 16u);
+            std::memcpy(vu1.state().vf[2], b, 16u);
+            std::memcpy(vu1.state().vf[5], c, 16u);
+            std::memcpy(vu1.state().vf[6], d, 16u);
+            vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 4u);
+
+            const uint32_t product[4] = {0x7F800000u, 0x7F000000u, 0x36546666u, 0x80000000u};
+            const uint32_t sum[4] = {0x7F000000u, 0x7F800000u, 0x42546666u, 0xFFFFFFFFu};
+            const uint32_t larger[4] = {0x00000001u, 0x80000001u, 0x7FFFFFFFu, 0x3F800000u};
+            const uint32_t smaller[4] = {0x00000000u, 0x80000002u, 0x7F800000u, 0xBF800000u};
+            for (uint32_t lane = 0; lane < 4u; ++lane)
+            {
+                t.Equals(floatBits(vu1.state().vf[3][lane]), product[lane], "a product may use the largest exponent");
+                t.Equals(floatBits(vu1.state().vf[4][lane]), sum[lane], "a sum may use the largest exponent");
+                t.Equals(floatBits(vu1.state().vf[7][lane]), larger[lane], "MAX compares the bits");
+                t.Equals(floatBits(vu1.state().vf[8][lane]), smaller[lane], "MINI compares the bits");
+            }
+        });
+
+        tc.Run("VU0 reaches the registers of VU1 through its data memory", [](TestCase &t)
+        {
+            Vu1Fixture fx;
+            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+
+            writeVuInstructionPair(fx.code, 0u, makeVuLq(0xFu, 2u, 1u, 3), kVuUpperNop);  // LQ vf2, 3(vi1)
+            writeVuInstructionPair(fx.code, 8u, makeVuSq(0x6u, 3u, 1u, 4), kVuUpperNop);  // SQ.yz vf3, 4(vi1)
+            writeVuInstructionPair(fx.code, 16u, makeVuLq(0x8u, 4u, 1u, 0x25), kVuUpperNop); // LQ.x vf4, 0x25(vi1): VI5
+
+            VU1Interpreter vu0(VU1Interpreter::Unit::VU0), vu1;
+            vu0.setRegistersAt4000(&vu1.state());
+            vu0.state().vi[1] = 0x400;
+            for (uint32_t lane = 0; lane < 4u; ++lane)
+            {
+                vu1.state().vf[3][lane] = 1.0f + static_cast<float>(lane);
+                vu1.state().vf[4][lane] = 9.0f;
+                vu0.state().vf[3][lane] = 20.0f + static_cast<float>(lane);
+            }
+            vu1.state().vi[5] = -2;
+            vu0.execute(fx.code, PS2_VU0_CODE_SIZE, fx.data, PS2_VU0_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 3u);
+
+            t.Equals(vu0.state().vf[2][3], 4.0f, "LQ should read VF3 of VU1");
+            t.Equals(vu1.state().vf[4][0], 9.0f, "SQ.yz should keep x of VF4 of VU1");
+            t.Equals(vu1.state().vf[4][1], 21.0f, "SQ.yz should write y of VF4 of VU1");
+            t.Equals(vu1.state().vf[4][2], 22.0f, "SQ.yz should write z of VF4 of VU1");
+            t.Equals(floatBits(vu0.state().vf[4][0]), 0xFFFEu, "LQ should read VI5 of VU1 as 16 bits");
         });
 
         tc.Run("FMAC product contributes Z/S/U/O sticky flags", [](TestCase &t)

@@ -301,6 +301,9 @@ public:
     int terminateThread(int id, uint32_t &ownedStack, bool interruptSafe);
     int suspendThread(int id, bool interruptSafe);
     int resumeThread(int id, bool interruptSafe);
+    // On the console, a thread waits for the IOP's answer, and that wait replaces the mark of a thread that suspended
+    // itself. Answers are here at once, but the mark must go all the same.
+    void noteIopRequest();
     void sleepCurrent();
     int wakeupThread(int id, bool interruptSafe);
     int cancelWakeup(int id);
