@@ -21,6 +21,16 @@ set_target_properties(${PORT_NAME} PROPERTIES
 # Hand-written files keep their own scope, so equal helper names never clash.
 set_source_files_properties(${PORT_SOURCES} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 set_source_files_properties("${PORT_DIR}/support/crash.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+# A huge function takes minutes at full optimisation and would hold up the files around it.
+foreach(PORT_FILE IN LISTS PORT_GENERATED)
+    file(SIZE "${PORT_FILE}" PORT_FILE_SIZE)
+    if(PORT_FILE_SIZE GREATER 150000)
+        set_source_files_properties("${PORT_FILE}" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+        if(NOT MSVC)
+            set_source_files_properties("${PORT_FILE}" PROPERTIES COMPILE_OPTIONS -O1)
+        endif()
+    endif()
+endforeach()
 target_precompile_headers(${PORT_NAME} PRIVATE
     "${PORT_RUNTIME}/include/ps2_runtime_macros.h"
     "${PORT_RUNTIME}/include/ps2_runtime.h"
