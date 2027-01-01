@@ -85,7 +85,8 @@ class AppWindow(unittest.TestCase):
             first = Project.create(job, disc, "Loader")
         finally:
             Project.whole_disc = True
-        self.assertEqual(sorted(p.name for p in (first.dir / "disc").iterdir()), ["LOADER.ELF", "SECOND.ELF", "SYSTEM.CNF", "THIRD.ELF"])
+        self.assertEqual(sorted(p.name for p in (first.dir / "disc").iterdir()),
+                         ["LOADER.ELF", "SECOND.ELF", "SYSTEM.CNF", "THIRD.ELF"])
         first.data.update(names={"00100000": "start_here"}, candidates=["disc/SECOND.ELF"])
         first.rename(0x100200, "another")
         bundle.save(first, file)
@@ -100,7 +101,7 @@ class AppWindow(unittest.TestCase):
         self.assertIn("another disc", self.finish()["error"])
         self.api("start", what="disc", slug="loader", source=str(disc))
         self.assertEqual(self.finish()["state"], "done")
-        self.assertEqual(len(list((Project("loader").dir / "disc").iterdir())), 5)
+        self.assertEqual({p.name for p in (Project("loader").dir / "disc").iterdir()}, {p.name for p in disc.iterdir()})
         self.assertFalse(self.api("project", slug="loader")["partial"])
         self.api("delete", slug="loader")
 
