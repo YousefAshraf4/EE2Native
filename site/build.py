@@ -25,7 +25,7 @@ from ee2native import engine  # noqa: E402
 
 PYODIDE = ("https://registry.npmjs.org/pyodide/-/pyodide-314.0.8.tgz", "74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ==")
 PYODIDE_FILES = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "pyodide-lock.json", "python_stdlib.zip")
-PAGES = ("index.html", "page.js", "worker.js", "store.js")
+PAGES = ("index.html", "icon.svg", "page.js", "worker.js", "store.js")
 FLAGS = "-fwasm-exceptions -msimd128 -msse4.1"                 # the sources use the SSE names of these instructions
 
 
@@ -104,6 +104,7 @@ def build(out, work):
         shutil.copyfile(HERE / name, out / name)
     for name in ("app.js", "style.css"):
         shutil.copyfile(ROOT / "ee2native" / "web" / name, out / name)
+    shutil.copyfile(ROOT / "demo" / "demo.elf", out / "demo.elf")
     shutil.copyfile(ROOT / "LICENSE", out / "LICENSE.txt")
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"Ready: {out} ({total / 1e6:.0f} MB)")

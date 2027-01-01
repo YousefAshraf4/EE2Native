@@ -362,8 +362,6 @@ namespace ps2_syscalls
 
         // Common syscalls:
         // 0x04: Exit
-        // 0x06: LoadExecPS2
-        // 0x07: ExecPS2
         if (syscallId == 0x04u)
         {
             std::cerr << "  -> Syscall is Exit(), calling ExitThread stub." << std::endl;
@@ -469,6 +467,84 @@ namespace ps2_syscalls
         setReturnS32(ctx, 0);
     }
 
+    // The kernel keeps at most this much of the arguments for the next program.
+    constexpr uint32_t kMostProgramArguments = 15u;
+    constexpr uint32_t kProgramArgumentBytes = 256u;
+
+    static std::vector<std::string> readProgramArguments(uint8_t *rdram, uint32_t count, uint32_t list)
+    {
+        std::vector<std::string> arguments;
+        for (uint32_t i = 0u; i < std::min(count, kMostProgramArguments); ++i)
+        {
+            const uint8_t *const entry = getConstMemPtr(rdram, list + i * 4u);
+            uint32_t text = 0u;
+            if (entry)
+                std::memcpy(&text, entry, sizeof(text));
+            if (text == 0u)
+                break;
+            arguments.push_back(readGuestCStringBounded(rdram, text, kProgramArgumentBytes));
+        }
+        return arguments;
+    }
+
+    // 0x06 LoadExecPS2(name, number of arguments, arguments): does not return.
+    void LoadExecPS2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const std::string name = readGuestCStringBounded(rdram, getRegU32(ctx, 4), kLoadfilePathMaxBytes);
+        PS2Runtime::NextProgram next;
+        next.arguments = readProgramArguments(rdram, getRegU32(ctx, 5), getRegU32(ctx, 6));
+        next.arguments.insert(next.arguments.begin(), name);
+        if (name.empty() || name.rfind("rom", 0) == 0)
+        {
+            std::cerr << "[exec] the game ends and wants the console's menu" << std::endl;
+            runtime->requestStop();
+            runtime->eeScheduler().exitCurrent(false);
+        }
+        next.path = translatePs2Path(name.c_str());
+        std::error_code error;
+        if (next.path.empty() || !std::filesystem::is_regular_file(next.path, error))
+        {
+            std::cerr << "[exec] there is no program " << name << std::endl;
+            setReturnS32(ctx, -1);
+            return;
+        }
+        runtime->eeScheduler().bindMainContextForSyscall(*ctx, rdram);
+        runtime->startProgram(std::move(next));
+    }
+
+    // 0x07 ExecPS2(entry, gp, number of arguments, arguments): the same for a program that is in memory already.
+    void ExecPS2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        PS2Runtime::NextProgram next;
+        next.entry = getRegU32(ctx, 4) & PS2_RAM_MASK;
+        next.gp = getRegU32(ctx, 5);
+        next.arguments = readProgramArguments(rdram, getRegU32(ctx, 6), getRegU32(ctx, 7));
+        runtime->eeScheduler().bindMainContextForSyscall(*ctx, rdram);
+        runtime->startProgram(std::move(next));
+    }
+
+    // Leaves the arguments where the program's start-up code wants them: their number, 16 pointers, the texts.
+    static void writeProgramArguments(uint8_t *rdram, uint32_t address, const std::vector<std::string> &arguments)
+    {
+        constexpr uint32_t kTexts = 4u + 16u * 4u;
+        uint8_t *const block = getMemPtr(rdram, address);
+        if (address == 0u || !block || (address & PS2_RAM_MASK) + kTexts + kProgramArgumentBytes > PS2_RAM_SIZE)
+            return;
+        uint32_t used = 0u, count = 0u;
+        for (const std::string &argument : arguments)
+        {
+            const uint32_t size = static_cast<uint32_t>(argument.size()) + 1u;
+            if (used + size > kProgramArgumentBytes)
+                break;
+            const uint32_t text = address + kTexts + used;
+            std::memcpy(block + kTexts + used, argument.c_str(), size);
+            std::memcpy(block + 4u + count * 4u, &text, sizeof(text));
+            used += size;
+            ++count;
+        }
+        std::memcpy(block, &count, sizeof(count));
+    }
+
     // 0x3C SetupThread
     // args: $a0 = gp, $a1 = stack, $a2 = stack_size, $a3 = args, $t0 = root_func
     void SetupThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -519,6 +595,8 @@ namespace ps2_syscalls
         }
 
         scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
+        if (!runtime->programArguments().empty())
+            writeProgramArguments(rdram, getRegU32(ctx, 7), runtime->programArguments());
         setReturnU32(ctx, sp);
     }
 

@@ -51,7 +51,8 @@ try {
   await page.getByText("Nothing here yet").waitFor({ timeout: 60000 });
   step("starts");
 
-  await make("Choose file", path.join(root, "demo", "demo.elf"));
+  await button("Try it with the demo").click();
+  await button("Download the project").waitFor({ timeout: 90000 });
   assert.match(await text(".steps"), /5\d\d functions found/);
   step("translates the demo");
 
@@ -82,7 +83,7 @@ try {
   await second.getByText("already open in another tab").waitFor();
   await page.close();
   page = second;
-  await page.getByRole("link", { name: "demo" }).click({ timeout: 60000 });
+  await page.getByRole("link", { name: "Demo" }).click({ timeout: 60000 });
   await page.getByRole("link", { name: "Changes" }).click();
   await page.getByText("replacements/wipe_screen.cpp").waitFor();
   step("keeps the project, one tab at a time");
@@ -103,7 +104,7 @@ try {
   await button("Delete the project").click();
   await page.getByText("New project").first().waitFor();
   await make("Choose file", saved);
-  assert.equal(await text("h1"), "demo");
+  assert.equal(await text("h1"), "Demo");
   step("opens a folder and a saved project");
 
   assert.deepEqual(errors, []);

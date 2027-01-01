@@ -1077,7 +1077,8 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
         return false;
     }
 
-    m_iopSubsystem->reset();
+    if (!m_nextProgram) // the modules that one program loads stay for the next one
+        m_iopSubsystem->reset();
 
     if (m_translatedCode.empty())
         rememberCode();
@@ -1296,8 +1297,8 @@ void PS2Runtime::noteInterpreted(uint32_t address)
         return;
     // The same code as at the start means that the recompiler did not see a function here.
     const uint32_t offset = address - g_ps2RecompiledFunctionTableBase;
-    if (address >= g_ps2RecompiledFunctionTableBase && offset + 4u <= m_translatedCode.size() &&
-        std::memcmp(code, m_translatedCode.data() + offset, 4u) == 0)
+    if (m_programArguments.empty() && address >= g_ps2RecompiledFunctionTableBase && offset < m_translatedCode.size() &&
+        std::memcmp(code, m_translatedCode.data() + offset, std::min<size_t>(64u, m_translatedCode.size() - offset)) == 0)
     {
         std::cerr << "[code] interpreting 0x" << std::hex << address << std::dec << ", not translated" << std::endl;
         return;
@@ -2707,6 +2708,62 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
     raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
 }
 
+void PS2Runtime::startProgram(NextProgram next)
+{
+    m_nextProgram = std::move(next);
+    m_eeScheduler->requestStop();
+    m_eeScheduler->exitCurrent(false);
+}
+
+bool PS2Runtime::enterNextProgram()
+{
+    if (!m_nextProgram || isStopRequested())
+        return false;
+    const NextProgram &next = *m_nextProgram;
+    uint8_t *const rdram = m_memory.getRDRAM();
+    ps2_stubs::resetSifState();
+    ps2_stubs::resetAudioStubState();
+    ps2_stubs::resetMpegStubState();
+    m_memory.endDmaTransfers();
+    initializeEeKernelState(rdram);
+    m_cpuContext = R5900Context{};
+    {
+        std::lock_guard<std::mutex> lock(m_guestHeapMutex);
+        m_guestHeapBlocks.clear();
+        m_guestHeapConfigured = false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+        m_asyncCallbackStackTop = kCallbackStackTop;
+    }
+    if (next.path.empty())
+    {
+        std::cerr << "[exec] starting the program at 0x" << std::hex << next.entry << std::dec << std::endl;
+        m_cpuContext.pc = next.entry;
+        m_cpuContext.r[28] = _mm_set_epi64x(0, static_cast<int32_t>(next.gp));
+        refreshCode();
+    }
+    else
+    {
+        std::cerr << "[exec] starting " << next.path << std::endl;
+        constexpr uint32_t kUserMemory = 0x00100000u; // the kernel keeps what is below
+        std::memset(rdram + kUserMemory, 0, PS2_RAM_SIZE - kUserMemory);
+        const IoPaths paths = getIoPaths(); // the disc stays where it is
+        const bool loaded = loadELF(next.path);
+        setIoPaths(paths);
+        if (!loaded)
+        {
+            m_nextProgram.reset();
+            return false;
+        }
+    }
+    m_cpuContext.r[29] = _mm_set_epi64x(0, static_cast<int64_t>(PS2_RAM_SIZE - 0x10u));
+    m_programArguments = next.arguments;
+    m_nextProgram.reset();
+    noteLoaded(0u, PS2_RAM_SIZE);
+    return true;
+}
+
 void PS2Runtime::run()
 {
     m_stopRequested.store(false, std::memory_order_relaxed);
@@ -2751,8 +2808,11 @@ void PS2Runtime::run()
         ThreadNaming::SetCurrentThreadName("GameThread");
         try
         {
-            m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
-            m_eeScheduler->run();
+            do
+            {
+                m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
+                m_eeScheduler->run();
+            } while (enterNextProgram());
             uint32_t pc = m_debugPc.load(std::memory_order_relaxed);
             RUNTIME_LOG("Game thread returned. PC=0x" << std::hex << pc
                       << " RA=0x" << static_cast<uint32_t>(_mm_extract_epi32(m_cpuContext.r[31], 0)) << std::dec << std::endl);

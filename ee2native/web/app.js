@@ -237,7 +237,8 @@ function homePage() {
         h("button", { type: "button", onclick: () => chooseFile("Choose a folder", pick, true) }, "Choose folder")),
       h("div", { cls: "row" }, h("label", { cls: "field" }, "Name", name)),
       h("div", { cls: "row" }, h("button", { cls: "main", disabled: running(), onclick: act(() => start("new", { source: app.form.source, name: name.value })) }, WEB ? "Open it" : "Make the port"),
-        h("span", { cls: "soft" }, running() ? "Another job is running." : WEB ? "A small program takes a few seconds, a large game some minutes." : "A small program takes a few minutes, a large game much longer."))),
+        h("span", { cls: "soft" }, running() ? "Another job is running." : WEB ? "A small program takes a few seconds, a large game some minutes." : "A small program takes a few minutes, a large game much longer."),
+        WEB ? h("button", { type: "button", cls: "plain", disabled: running(), onclick: act(() => WEB.demo((path) => start("new", { source: path, name: "Demo" }))) }, "Try it with the demo program") : null)),
     WEB ? h("p", { cls: "soft" }, "EE2Native is free software. ", h("a", { href: "https://github.com/YousefAshraf4/EE2Native/blob/main/docs/GUIDE.md" }, "Guide"), ", ",
       h("a", { href: "https://github.com/YousefAshraf4/EE2Native" }, "source code"), ".") : null);
 }
@@ -282,9 +283,9 @@ function portPage(p) {
           job(steps.recompiled ? SAY.again : SAY.make, "make", {}, steps.recompiled ? "" : "main"))
           : h("div", { cls: "row" }, steps.built ? [job("Play", "run", {}, "main"), job("Test and fix", "autofix"), job("Build again", "make")] : job("Build the port", "make", {}, "main")),
         steps.built ? h("p", { cls: "soft" }, "“Test and fix” runs the port by itself, applies fixes that are safe to try, and repeats. The keys: arrows and WASD, X is Cross, C is Circle, Enter is Start.") : null),
-      WEB ? h("div", { cls: "panel stack" }, h("h2", {}, "Build and play it"), h("ol", { cls: "stack" },
+      WEB ? h("div", { cls: "panel stack" }, h("h2", {}, "Build and play it"), h("ol", {},
         h("li", {}, "Download the project. It has the code, your names and your changes."),
-        h("li", {}, "Get ", h("a", { href: "https://github.com/YousefAshraf4/EE2Native#readme", target: "_blank", rel: "noopener" }, "EE2Native for Windows or Linux"), " on the computer that shall run the port."),
+        h("li", {}, "Get ", h("a", { href: "https://github.com/YousefAshraf4/EE2Native#readme", target: "_blank", rel: "noopener" }, "EE2Native for Windows or Linux"), " on the computer that will run the port."),
         h("li", {}, "Choose the downloaded file there under “New port”. For a game, add its disc when EE2Native asks for it.")))
         : h("div", { cls: "screen" }, image || h("p", {}, "The picture of the last run appears here."))),
     h("div", { cls: "port" },

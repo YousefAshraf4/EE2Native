@@ -4,6 +4,7 @@ This guide takes you from a PlayStation 2 disc image to a program that runs on y
 
 EE2Native opens as a page in your browser. The page comes from your own computer and nothing leaves it. Every step also exists as a command, for people who prefer to type or want to write scripts.
 
+- [Without installing anything](#without-installing-anything)
 - [1. Install it](#1-install-it)
 - [2. Make your first port](#2-make-your-first-port)
 - [3. When the port does not work yet](#3-when-the-port-does-not-work-yet)
@@ -13,6 +14,33 @@ EE2Native opens as a page in your browser. The page comes from your own computer
 - [Controls](#controls)
 - [All commands](#all-commands)
 - [What to expect](#what-to-expect)
+
+## Without installing anything
+
+EE2Native also runs as a website: **<https://yousefashraf4.github.io/EE2Native/>**. Open it in a current version of Chrome, Edge, Firefox or Safari and choose a disc image, a folder or a program, as in section 2. Without a disc at hand, press **Try it with the demo program**. The first visit downloads about 10 MB.
+
+Your game stays on your computer. The page reads the file where it is and does all the work in your browser; there is no server that could receive it. Projects are kept in the browser, so they are there again on your next visit, but not in another browser. Clearing the browser's data removes them: download a project that you want to keep.
+
+| On the website | Needs EE2Native on a computer |
+| --- | --- |
+| Open a disc image, a folder or a program | Build the PC program |
+| Find the functions and the text of the game | Play it |
+| Read the code as C, assembly and C++ ([section 4](#4-read-the-games-code)) | Test and fix it, see its problems |
+| Give functions names and notes | Pack it for other computers |
+| Write patches, fixes and your own C++ ([section 5](#5-change-the-game)) | |
+| Translate the game to C++ | |
+
+A browser has no C++ compiler, which is why the last steps need a computer. To go on there, press **Download the project** on the website and install EE2Native as below. Choose the downloaded `.zip` under **New port**, and then your disc when the **Port** page asks for it. Names, notes, fixes, patches and your own C++ come along. With commands:
+
+```
+python ee2native.py new my-game-ee2native.zip
+python ee2native.py disc my-game "C:\Games\My Game.iso"
+python ee2native.py make my-game
+```
+
+The file also has the translated and the decompiled code in its `code` folder, if you only want to read it. Open project files only from people you trust: the C++ in them becomes part of the program that you build.
+
+To put the website on a server of your own, see [site/README.md](../site/README.md).
 
 ## 1. Install it
 
@@ -91,7 +119,8 @@ Most games need work before they play. After each run, the **Problems** page lis
 | Code at 0x… runs slowly | The recompiler missed a place where the game jumps to. The port interprets that code, which works but is slow. | **Add this entry point**, then **Build again** |
 | The port waits in *function* | The game waits for something that does not answer. | **Skip** that function |
 | *Name* is not supported yet | The game calls a PS2 library function that the engine does not have. | Skip it with the answer 0, or 1 |
-| The game loads more code while it runs | Part of the game's program comes from another file on the disc. The port interprets it. | Nothing: it works, but slower than the rest |
+| The game loads more code while it runs | Part of the game's program comes from another file on the disc. The port interpreted it, which works but is slow, and EE2Native kept a copy of it. | **Build again**: the code is translated too |
+| The game starts *program* | The disc has more than one program, and the game went on with the next one. | **Build again**, as above |
 | Jump out of the program | An earlier problem probably left a bad pointer. | Look at the other problems first |
 | No answer from sound/input processor service | The game talks to the PS2's second processor and gets no reply. | Skip the function that asks, if the port waits there |
 | The game reads the disc directly | It needs the whole disc image. | Create the project from the `.iso`, not from a folder |
@@ -217,7 +246,8 @@ The picture keeps the 4:3 shape of a television. F11 switches to full screen. F1
 | `doctor` | Shows what this computer has and what is missing. |
 | `setup` | Builds the engine and installs the decompiler. |
 | `list` | Lists your projects. |
-| `new <source>` | Creates a project. `--name` names it, `--make` also builds it. |
+| `new <source>` | Creates a project from a disc image, a folder, a program, or a project file from the website. `--name` names it, `--make` also builds it. |
+| `disc <project> <source>` | Adds the disc to a project that came from the website. |
 | `make <project>` | Analyses, translates and builds. |
 | `run <project>` | Runs the port. `--seconds 20` stops it after 20 seconds, `--autoplay` presses Start and Cross in turn. |
 | `autofix <project>` | Runs, applies fixes and repeats. `--rounds` and `--seconds` set the limits. |
@@ -237,7 +267,8 @@ EE2Native is in active development, and it is honest to say what has been tried:
 - The engine was compared with a real PlayStation 2. 55 test programs, whose output was recorded on a console, run as ports and print 7,902 of 7,947 lines exactly as the console did. The rest are rounding in the last digit, two flags of the floating point unit and one way of chaining branches that no compiler produces. `tests/hardware.py` repeats the comparison.
 - Most commercial games have no list of their functions. In programs where the right answer is known, EE2Native finds 99% of them without the list. `tests/functions.py` repeats the measurement.
 - No commercial game has been tested yet. Expect missing library functions, and games that stop before the first picture.
-- Code that a game loads from the disc while it runs (overlays) is interpreted, not translated. It works, but it is much slower than the rest.
+- Code that a game loads from the disc while it runs (overlays), and other programs that it starts, are interpreted the first time and translated in the next build. That works for the parts of the game that you have played so far, so build again after you have come further.
+- The website is tested in Chrome after every change, by opening the demo, reading and changing its code and downloading the project. It makes the same C++ files as a computer does. Firefox and Safari have what it needs, but it has not been tried in them.
 - Some functions do not decompile to clean C. Their assembly and C++ translation are always there.
 
 If something goes wrong, open an [issue](https://github.com/YousefAshraf4/EE2Native/issues) with the last lines the tool printed. Do not attach game files.

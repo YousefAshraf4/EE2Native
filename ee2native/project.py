@@ -544,6 +544,8 @@ class Project:
         text = config.read_text(encoding="utf-8")
         text = re.sub(r"(?m)^ghidra_output = .*$", lambda _: f"ghidra_output = {json.dumps(listed.as_posix())}", text)
         text = re.sub(r"(?m)^output = .*$", lambda _: f"output = {json.dumps(output.as_posix() + '/')}", text)
+        if any(symbol["name"].startswith(_HOMEBREW) for symbol in Elf(program).symbols):
+            text = _keep_own_library(text)
         entries = "".join(f'  "ee2n_entry@0x{addr:08X}",\n' for addr in module["entries"])
         text = re.sub(r"(?m)^entry_points = \[\n", lambda m: m[0] + entries, text)
         config.write_text(text, encoding="utf-8")
@@ -553,11 +555,17 @@ class Project:
                 fail=f"The recompiler could not translate {what}. The lines above say why.")
         (folder / "done.json").write_text(stamp, encoding="utf-8")
 
-    def _learn_modules(self, job, found):
-        """Keeps the code that the game loaded in the last run. `found` is [(address, number of the memory copy)]."""
+    def _learn_modules(self, job, found, programs):
+        """Keeps the code that the game loaded in the last run. `found` is [(address, number of the memory copy)], and
+        `programs` are the files of the other programs that it started."""
         new, copies = 0, self.cache / "copies"
         store = self.modules()
         elf = self.program().elf
+        for path in map(Path, programs):
+            if path.is_file() and path.resolve() != self.elf_path.resolve() and self.dir.resolve() in path.resolve().parents:
+                name = path.resolve().relative_to(self.dir.resolve()).as_posix()
+                if not any(m["program"] == name for m in store.modules):
+                    new += store.add_program(path, name, [f[:2] for f in analysis.analyze(Elf(path), {})["functions"]])
         for path in sorted(copies.glob("*.bin"), key=lambda p: int(p.stem)):
             entries = {addr for addr, copy in found if copy == int(path.stem)}
             if entries and path.stat().st_size == modules.RAM:
@@ -690,7 +698,7 @@ class Project:
             if not job.timed_out:
                 triage.exit_code = code
         finally:
-            triage.new_code = self._learn_modules(job, triage.loaded)
+            triage.new_code = self._learn_modules(job, triage.loaded, triage.programs)
             report = triage.report()
             self.data = json.loads(self.file.read_text(encoding="utf-8"))
             self.data["last"] = {**report, "when": time.time()}

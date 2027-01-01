@@ -2011,6 +2011,16 @@ void PS2Memory::serviceIpuDma()
         completeDmacChannel(kFromIpu, 3u);
 }
 
+void PS2Memory::endDmaTransfers()
+{
+    for (const uint32_t channel : {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000B000u, 0x1000B400u, 0x1000C000u,
+                                   0x1000C400u, 0x1000C800u, 0x1000D000u, 0x1000D400u})
+    {
+        if (const auto found = m_ioRegisters.find(channel); found != m_ioRegisters.end())
+            found->second &= ~0x100u;
+    }
+}
+
 void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
 {
     static constexpr uint32_t kDStat = 0x1000E010u;

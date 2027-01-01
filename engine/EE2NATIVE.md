@@ -19,6 +19,10 @@ Left out of the copy: `ps2xStudio`, `android`, `vita` and `ps2xRuntime/vita`.
   branches in delay slots and the timing of XGKICK follow the hardware. It is about 17 times as fast as before.
 - **Code that was not translated still runs.** An interpreter, made from the same rules as the recompiler, takes over
   for functions that the recompiler missed and for code that the game loads while it runs.
+- **Code that the game loads is translated too.** The runtime saves what it had to interpret, and the next build has it
+  as a module of its own. Several pieces of code for the same address are told apart by their content.
+- **Games with more than one program.** `LoadExecPS2` and `ExecPS2` end the running program and go on with the next one,
+  with its arguments, in the same window.
 - **One scheduler for threads, interrupts and alarms.** The game's threads run on one thread of the computer, with the
   priorities and the order of the console's kernel.
 - **The status register of the graphics chip.** It reports the vertical sync and the end of a drawing like the console,

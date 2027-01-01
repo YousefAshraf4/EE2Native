@@ -191,26 +191,34 @@ class Store:
         memory = Memory(data, elf)
         # Code goes on after a call by itself, so such a place is not an entry.
         entries = {e for e in entries if not memory.original(e) and not _is_call(memory.word(e - 8) or 0)}
-        code = functions(memory, entries)
-        known = {(start, value): module for module in self.modules for start, _, value in module["functions"]}
-        new, news = [], 0
-        for start, end in code:
-            value = hash_code(data[start:end])
-            module = known.get((start, value))
+        news = 0
+        for entry in sorted(entries):
+            module, start = self._owner(data, entry)
             if module is None:
-                new.append([start, end, value])
                 continue
+            entries.discard(entry)
             # The port interpreted a place inside a translated function, so that place has to become an entry.
-            inside = {e for e in entries if start < e < end} - set(module["entries"])
-            if inside:
-                module["entries"] = sorted(inside | set(module["entries"]))
+            if entry != start and entry not in module["entries"]:
+                module["entries"] = sorted({entry, *module["entries"]})
                 self._save(module)
-                news += len(inside)
+                news += 1
+        new = []
+        for start, end in functions(memory, entries):
+            if self._owner(data, start)[1] != start:
+                new.append([start, end, hash_code(data[start:end])])
         if new:
             module = self._add({"functions": new, "program": "",
                                 "entries": sorted(e for e in entries if any(s < e < n for s, n, _ in new))})
             write_program(self.path(module), memory, [(s, e) for s, e, _ in new])
         return news + len(new)
+
+    def _owner(self, data, address):
+        """The module that has the function at an address, as it is in memory, and the function's start."""
+        for module in self.modules:
+            for start, end, value in module["functions"]:
+                if start <= address < end and hash_code(data[start:end]) == value:
+                    return module, start
+        return None, None
 
     def add_program(self, source, relative, listed):
         """Another program of the disc. `listed` is its [(start, end)]."""

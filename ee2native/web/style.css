@@ -182,3 +182,5 @@ dialog .files button span:first-child { overflow: hidden; text-overflow: ellipsi
   #top { padding: 4px 16px; }
   #top .job { margin-left: 0; width: 100%; }
 }
+.panel ol { margin: 0; padding-left: 22px; }
+.panel ol li + li { margin-top: 8px; }

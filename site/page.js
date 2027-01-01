@@ -74,6 +74,11 @@ window.EE2N_WEB = (() => {
     },
   };
 
+  async function take(files) {
+    chosen.push(files);
+    return ask("mount", {}, files);
+  }
+
   begin();
   return {
     api: async (name, options = {}) => {
@@ -90,11 +95,16 @@ window.EE2N_WEB = (() => {
       input.webkitdirectory = folder;
       input.onchange = () => {
         const files = [...input.files].map((file) => ({ name: file.webkitRelativePath || file.name, file }));
-        if (!files.length) return;
-        chosen.push(files);
-        ask("mount", {}, files).then(back, failed);
+        if (files.length) take(files).then(back, failed);
       };
       input.click();
+    },
+
+    /** For visitors without a disc at hand. */
+    async demo(back) {
+      const answer = await fetch("demo.elf");
+      if (!answer.ok) throw new Error("The demo program could not be loaded.");
+      await back(await take([{ name: "demo.elf", file: new File([await answer.blob()], "demo.elf") }]));
     },
 
     async download(slug) {

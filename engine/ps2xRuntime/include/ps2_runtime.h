@@ -18,6 +18,7 @@
 #include <atomic>
 #include <array>
 #include <mutex>
+#include <optional>
 #include <filesystem>
 #include <memory>
 #include <unordered_map>
@@ -364,6 +365,18 @@ public:
     bool hasRecompiledFunction(uint32_t address) const;
     RecompiledFunction loadedFunction(uint32_t address);
     void noteInterpreted(uint32_t address);
+
+    // LoadExecPS2 and ExecPS2: the running program ends, and another one goes on in the same window.
+    struct NextProgram
+    {
+        std::string path; // on this computer; empty when the program is in the PS2's memory already
+        uint32_t entry = 0u;
+        uint32_t gp = 0u;
+        std::vector<std::string> arguments;
+    };
+    [[noreturn]] void startProgram(NextProgram next);
+    // What the kernel hands to the program that was started last. Empty for the first one.
+    const std::vector<std::string> &programArguments() const noexcept { return m_programArguments; }
     bool canInterpret(uint32_t address) const;
     static void interpret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     // Games load code over other code. This compares the translated part of memory with what was translated, and
@@ -561,6 +574,9 @@ private:
     uint32_t m_guestHeapLimit = PS2_RAM_SIZE;
     uint32_t m_guestHeapSuggestedBase = 0x00100000u;
     bool m_guestHeapConfigured = false;
+    bool enterNextProgram();
+    std::optional<NextProgram> m_nextProgram;
+    std::vector<std::string> m_programArguments;
     uint32_t m_asyncCallbackStackTop = 0u;
 
     std::atomic<uint32_t> m_missingFunctionPolicy{static_cast<uint32_t>(MissingFunctionPolicy::ContinueToTarget)};

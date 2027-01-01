@@ -91,6 +91,19 @@ jobs:
           python ee2native.py make demo
           python ee2native.py export demo
 
+      - name: A disc that loads code while it runs and starts a second program (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          python ee2native.py new tests/loader/disc --name Loader --make
+          xvfb-run -a python ee2native.py autofix loader --seconds 20 > autofix.log || { tail -50 autofix.log; exit 1; }
+          xvfb-run -a python ee2native.py run loader --seconds 20 > loader.log
+          for line in "stage 1 gives 11" "stage 2 gives 15" "argument 1: from the loader" "second program gives 1430860"; do
+            grep -q "$line" loader.log || { echo "::error::Missing: $line"; tail -50 loader.log; exit 1; }
+          done
+          if grep "\[code\] interpreting" loader.log; then echo "::error::Some code was not translated"; exit 1; fi
+
       - name: The engine's own tests (Linux)
         if: runner.os == 'Linux'
         run: |
